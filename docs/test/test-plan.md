@@ -27,7 +27,8 @@ from PIL import Image, ImageDraw
 base = Path(mkdtemp(prefix="HFA-fixture-"))
 view = base / "F-VIEW"
 lib = base / "F-LIB"
-days = {1: 3, 2: 1, 3: 4, 4: 2, 10: 2}
+album_hours = {1: 14, 2: 9, 3: 11, 4: 9, 10: 7}
+photo_hours = {1: 12, 2: 8, 3: 13, 4: 10, 10: 10}
 
 def picture(path, label, size=(320, 180), transparent=False, exif6=False):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -48,8 +49,8 @@ def picture(path, label, size=(320, 180), transparent=False, exif6=False):
     else:
         image.save(path)
 
-def set_day(path, day):
-    stamp = datetime(2025, 1, day, 12, tzinfo=timezone.utc).timestamp()
+def set_hour(path, hour):
+    stamp = datetime(2025, 1, 2, hour, tzinfo=timezone.utc).timestamp()
     os.utime(path, (stamp, stamp))
 
 picture(view / "Wide.JPG", "WIDE", (1600, 900))
@@ -58,16 +59,18 @@ picture(view / "Alpha.png", "ALPHA", (600, 600), transparent=True)
 picture(view / "Grid.bmp", "BMP", (800, 600))
 picture(view / "Large.jpg", "LARGE", (6000, 4000))
 
-for number, day in days.items():
+for number, album_hour in album_hours.items():
     album = lib / "甲" / "行程" / f"卷{number}"
     if number == 3:
-        for n, photo_day in days.items():
+        for n, photo_hour in photo_hours.items():
             photo = album / f"P{n}.jpg"
             picture(photo, f"A-P{n}")
-            set_day(photo, photo_day)
+            set_hour(photo, photo_hour)
     else:
-        picture(album / "Only.png", f"A-{number}")
-    set_day(album, day)
+        photo = album / "Only.png"
+        picture(photo, f"A-{number}")
+        set_hour(photo, 15)
+    set_hour(album, album_hour)
 
 for folder in ["空白", "旁檔", "損壞"]:
     (lib / "甲" / folder).mkdir()
@@ -79,14 +82,14 @@ for n in (1, 2):
 print(base)
 ```
 
-`甲` 應有 5 冊、9 張圖片，`乙` 應有 1 冊、1 張圖片。「行程」是分組。兩個「卷3」同名，其中的 `P3.jpg` 分別顯示 `A-P3` 與 `B-P3`。`甲/行程/卷3` 的五張圖和「行程」下五個目錄使用同一張日期表，目錄時間在建立其內容後設定。
+`甲` 應有 5 冊、9 張圖片，`乙` 應有 1 冊、1 張圖片。「行程」是分組。兩個「卷3」同名，其中的 `P3.jpg` 分別顯示 `A-P3` 與 `B-P3`。甲／行程各目錄及冊內圖片的最後寫入時間均在同一個 UTC 日。目錄時間於建立內容後獨立設定。卷2 與卷4 的目錄時間相同，P4 與 P10 的檔案時間相同。這組資料可檢出混用目錄與圖片時間、截掉時分或平手順序錯誤。
 
 | 模式 | 甲／行程的目錄順序（卷號） | 甲／行程／卷3 的圖片順序（P 號） | 卷3 封面 |
 | --- | --- | --- | --- |
 | 名稱降序 | 10、4、3、2、1 | 10、4、3、2、1 | P10.jpg |
 | 名稱升序 | 1、2、3、4、10 | 1、2、3、4、10 | P1.jpg |
-| 修改日期升序 | 2、4、10、1、3 | 2、4、10、1、3 | P2.jpg |
-| 修改日期降序 | 3、1、4、10、2 | 3、1、4、10、2 | P3.jpg |
+| 修改日期升序 | 10、2、4、3、1 | 2、4、10、1、3 | P2.jpg |
+| 修改日期降序 | 1、3、2、4、10 | 3、1、4、10、2 | P3.jpg |
 
 ## 大型資料集
 
@@ -131,7 +134,7 @@ if __name__ == "__main__":
 基準機為 Windows 11 x64、至少 4 個實體核心、16 GB RAM、本機 NTFS SSD、1920 × 1080、100% 縮放、60 Hz。使用 Release x64、接上電源，記錄實際硬體。以下數字為本設計採用的驗收預算，須由實作量測。
 
 1. 建立 `F-PERF`，根下為 `A001` 至 `A100` 共 100 冊，每冊直接放 `P001.jpg` 至 `P100.jpg`，共 10,000 張。使用同一組 100 張 1920 × 1080 JPEG 母圖。第 `a` 冊第 `p` 張取母圖 `1 + ((a + p − 2) mod 100)`，使用實體檔案複本。保存母圖 SHA-256 清單、總位元組及副本產生方式供重測。
-2. 完成一次建庫，另記冷建庫時間與資料庫大小。退出應用再開，確認根、封面與圖片數立即可查，無須按重新整理。量測前先走一次相同路徑，暖機樣本排除。
+2. 完成一次建庫，另記冷建庫時間與資料庫大小。所有根均有成功版本且沒有待處理更新時退出再開。在相冊初始化前啟用 I/O 計數，從啟動到根清單可用，來源目錄列舉及原圖開啟均須為零。保留背景工作的計數至本輪結束。正式量測前先走一次相同路徑，暖機耗時排除。
 3. 每個動作測 30 次，依次從 `A001` 到 `A030`。每輪從已有索引的新程序開始，讓作業系統保留暖檔案快取，預先開啟相冊庫並停在根清單。開大圖前先將該圖捲入可見範圍。記錄下表起訖的單調時間戳與計數，排除安裝、定位、輸入等待或背景建庫的時間。P95 為每組 30 筆由小到大第 29 筆。
 
 | 動作 | 起訖事件 | P95 預算 | 每次熱讀的來源 I/O |

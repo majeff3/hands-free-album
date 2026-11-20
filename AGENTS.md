@@ -4,7 +4,7 @@
 
 ## 项目目标
 
-Hands-Free-Album Agen 是以WinUI 3的框架，使用C++語言開發一個相冊的windows軟件。
+Hands-Free-Album 使用 WinUI 3 和 C++ 开发 Windows 桌面相册。
 
 当前执行状态以根目录 [TODO.md](TODO.md) 为唯一依据。架构见
 [docs/architecture/overview.md](docs/architecture/overview.md)
