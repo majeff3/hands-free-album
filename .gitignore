@@ -1,0 +1,5 @@
+/build/
+/packages/
+/app/Generated Files/
+/.vs/
+*.user

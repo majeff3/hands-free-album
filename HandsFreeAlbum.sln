@@ -1,0 +1,26 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.11.35303.130
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "HandsFreeAlbum", "app\HandsFreeAlbum.vcxproj", "{2B85D7AD-005F-4C3D-A99D-7EB88E93463F}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "NativeTests", "tests\NativeTests.vcxproj", "{4F771573-8FC5-4B7A-9E33-64DF6B17B4F1}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|x64 = Debug|x64
+		Release|x64 = Release|x64
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{4F771573-8FC5-4B7A-9E33-64DF6B17B4F1}.Debug|x64.ActiveCfg = Debug|x64
+		{4F771573-8FC5-4B7A-9E33-64DF6B17B4F1}.Debug|x64.Build.0 = Debug|x64
+		{4F771573-8FC5-4B7A-9E33-64DF6B17B4F1}.Release|x64.ActiveCfg = Release|x64
+		{4F771573-8FC5-4B7A-9E33-64DF6B17B4F1}.Release|x64.Build.0 = Release|x64
+		{2B85D7AD-005F-4C3D-A99D-7EB88E93463F}.Debug|x64.ActiveCfg = Debug|x64
+		{2B85D7AD-005F-4C3D-A99D-7EB88E93463F}.Debug|x64.Build.0 = Debug|x64
+		{2B85D7AD-005F-4C3D-A99D-7EB88E93463F}.Debug|x64.Deploy.0 = Debug|x64
+		{2B85D7AD-005F-4C3D-A99D-7EB88E93463F}.Release|x64.ActiveCfg = Release|x64
+		{2B85D7AD-005F-4C3D-A99D-7EB88E93463F}.Release|x64.Build.0 = Release|x64
+		{2B85D7AD-005F-4C3D-A99D-7EB88E93463F}.Release|x64.Deploy.0 = Release|x64
+	EndGlobalSection
+EndGlobal
