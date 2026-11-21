@@ -1,0 +1,131 @@
+#include "Catalog.h"
+#include "Database.h"
+#include "ImageLoader.h"
+#include <winrt/Windows.Foundation.h>
+#include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+
+using namespace album;
+void require(bool,char const*);
+void recoveryTests(Catalog const& lib,fs::path const& data,Root const& a,Root const& b);
+
+void catalogTests(fs::path const& input)
+{
+    auto run = winrt::Windows::Foundation::GuidHelper::CreateNewGuid();
+    auto fixture = input / (L"catalog-test-" + std::wstring(winrt::to_hstring(run)));
+    require(fs::create_directory(fixture),"unique test directory");
+    fs::copy(input/L"F-LIB",fixture/L"F-LIB",fs::copy_options::recursive | fs::copy_options::skip_symlinks);
+    fs::create_directory(fixture/L"F-VIEW");
+    fs::copy_file(input/L"F-VIEW/Alpha.png",fixture/L"F-VIEW/Alpha.png");
+    Catalog lib(fixture/L"catalog");
+    require(lib.initialize().roots.empty(),"initial roots");
+    auto a=lib.add(fixture/L"F-LIB/甲"), b=lib.add(fixture/L"F-LIB/乙");
+    require(lib.add(a.path/L".").id==a.id,"duplicate root");
+    lib.rebuild(a); auto gb=lib.rebuild(b);
+    auto config=Catalog(fixture/L"catalog").initialize();
+    require(config.roots.size()==2 && config.roots[0].id==a.id && config.roots[1].id==b.id,"root persistence/order");
+    std::cout<<"PASS T2-01 two persisted roots, stable identity\n";
+
+    auto top=lib.page(a.id,{}), groups=lib.page(a.id,L"行程"), images=lib.page(a.id,L"行程\\卷3");
+    require(top.entries.size()==1 && top.entries[0].kind==Kind::Group && top.entries[0].cover.empty(),"pruning");
+    require(groups.entries.size()==5 && images.entries.size()==5 && lib.page(b.id,L"行程").entries.size()==1,"album count");
+    Id count{}; for (auto const& row:groups.entries) count+=row.count;
+    require(count==9 && lib.page(b.id,L"行程\\卷3").entries.size()==1,"image count");
+    auto emptyDir=fixture/L"empty"; fs::create_directory(emptyDir);
+    auto empty=lib.add(emptyDir); lib.rebuild(empty);
+    require(lib.page(empty.id,{}).found && lib.page(empty.id,{}).entries.empty(),"empty root");
+    auto deep=a.path/L"外拍/冬/第二日/卷3";
+    fs::create_directories(deep); fs::copy_file(fixture/L"F-VIEW/Alpha.png",deep/L"Only.png"); lib.rebuild(a);
+    require(lib.page(a.id,L"外拍\\冬\\第二日\\卷3").entries.size()==1,"deep branch");
+    std::cout<<"PASS T2-02 original tree, empty root and deep names; A=5/9 B=1/1\n";
+
+    auto folder=a.path/L"行程/卷3";
+    auto nested=lib.add(folder); lib.rebuild(nested);
+    require(nested.name==L"卷3" && lib.page(nested.id,{}).entries.size()==5,"root itself is album");
+    require(images.entries[2].relative==lib.page(b.id,L"行程\\卷3").entries.front().relative,"same indexed name across roots");
+    lib.remove(nested.id);
+    require(lib.generation(b.id)==gb && lib.page(a.id,L"行程\\卷3").entries.size()==5,"remove overlap");
+    std::cout<<"PASS T2-03 independent overlapping roots and album lookup\n";
+
+    std::vector<std::wstring> expected{L"P10.jpg",L"P4.jpg",L"P3.jpg",L"P2.jpg",L"P1.jpg"};
+    std::vector<std::wstring> groupNames{L"卷10",L"卷4",L"卷3",L"卷2",L"卷1"};
+    for (size_t i=0;i<expected.size();++i) require(images.entries[i].name==expected[i]&&groups.entries[i].name==groupNames[i],"natural order");
+    require(groups.entries[2].imageId==images.entries.front().imageId&&!groups.entries[2].cover.empty(),"cached cover");
+    require(nameLess(L"P02.jpg",L"P2.jpg") && nameLess(L"A2",L"A1000000000000000000000000000000"),"numeric tie/large digit run");
+    fs::copy_file(folder/L"P2.jpg",folder/L"P02.jpg");
+    auto inner=a.path/L"行程/卷5/冬"; fs::create_directories(inner); fs::copy_file(fixture/L"F-VIEW/Alpha.png",inner/L"Only.png"); lib.rebuild(a);
+    auto changed=lib.page(a.id,L"行程"), tied=lib.page(a.id,L"行程\\卷3");
+    require(changed.entries[1].name==L"卷5" && changed.entries[1].kind==Kind::Group && tied.entries[3].name==L"P2.jpg" && tied.entries[4].name==L"P02.jpg","mixed siblings and ties");
+    fs::remove(folder/L"P02.jpg");
+    std::cout<<"PASS T2-04 default descending natural rank and cache-only cover\n";
+
+    auto first=lib.page(a.id,L"行程\\卷3",{},12,2), second=lib.page(a.id,L"行程\\卷3",first.next,12,2);
+    require(first.next && second.entries.size()==2 && second.entries.front().name==L"P3.jpg","keyset page");
+    fs::copy_file(folder/L"P1.jpg",folder/L"P20.jpg"); fs::remove(folder/L"P10.jpg"); fs::rename(folder/L"P2.jpg",folder/L"P12.jpg");
+    auto previous=lib.generation(a.id);
+    bool injected=false;
+    try { lib.rebuild(a,{},[&]{
+        require(lib.page(a.id,L"行程\\卷3").entries.front().name==L"P10.jpg","partial generation visible");
+        injected=true; throw std::runtime_error("abort at publish");
+    }); } catch(std::runtime_error const& e) { if(std::string(e.what())!="abort at publish") throw; }
+    require(injected && lib.generation(a.id)==previous && lib.generation(b.id)==gb,"failed generation published");
+    lib.rebuild(a);
+    auto updated=lib.page(a.id,L"行程\\卷3",first.next,12,2);
+    require(updated.restarted && updated.entries[0].name==L"P20.jpg" && updated.entries[1].name==L"P12.jpg","refresh and restart stale cursor");
+    auto after=lib.page(a.id,L"行程"); auto album=std::find_if(after.entries.begin(),after.entries.end(),[](auto const& r){return r.name==L"卷3";});
+    require(album!=after.entries.end() && album->imageId==updated.entries[0].imageId,"updated cover");
+    for(auto const& item:fs::directory_iterator(folder)) if(item.is_regular_file()) fs::remove(item.path());
+    lib.rebuild(a); require(!lib.page(a.id,L"行程\\卷3").found,"empty album not pruned");
+    std::cout<<"PASS T2-06 rename/add/remove, cover replacement and empty album pruning\n";
+
+    auto offline=fixture/L"offline-source"; previous=lib.generation(a.id); fs::rename(a.path,offline);
+    bool failed=false; try { lib.rebuild(a); } catch(winrt::hresult_error const&) {failed=true;}
+    fs::rename(offline,a.path);
+    require(failed && lib.generation(a.id)==previous && lib.generation(b.id)==gb,"offline recovery");
+    std::stop_source stop; stop.request_stop();
+    try {lib.rebuild(a,stop.get_token());} catch(winrt::hresult_canceled const&){}
+    require(lib.generation(a.id)==previous,"cancel");
+    std::cout<<"PASS T2-07 staged abort, offline root and cancellation preserve previous generation\n";
+
+    auto stale=lib.add(folder); lib.rebuild(stale); Root replacement;
+    try { lib.rebuild(stale,{},[&]{lib.remove(stale.id);replacement=lib.add(folder);}); } catch(winrt::hresult_canceled const&){}
+    require(!replacement.id.empty() && replacement.id!=stale.id && lib.generation(stale.id)==0,"stale registration published");
+    lib.rebuild(replacement);
+    std::cout<<"PASS T2-08 stale writer discarded after remove/re-add\n";
+    recoveryTests(lib,fixture/L"catalog",a,b);
+
+    auto settings=lib.settings();
+    { std::ofstream corrupt(lib.database(),std::ios::binary|std::ios::trunc); corrupt<<"damaged test database"; }
+    require(lib.initialize().roots.size()==settings.roots.size() && lib.generation(b.id)>0 && lib.page(b.id,L"行程\\卷3").entries.size()==1,"corrupt database recovery");
+    std::cout<<"PASS T2-09 corrupt database reconstructed from saved roots\n";
+}
+
+int buildPerformanceCatalog(fs::path const& data,fs::path const& source)
+{
+    Catalog lib(data); lib.initialize(); auto root=lib.add(source);
+    auto start=std::chrono::steady_clock::now();
+    auto gen=lib.rebuild(root);
+    std::cout<<"Published gen="<<gen<<" in "<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()
+             <<" s; original opens="<<SourceCounters::originals<<" directories="<<SourceCounters::directories<<" db bytes="<<fs::file_size(lib.database())<<"\n";
+    return 0;
+}
+
+int reportPlans(fs::path const& path)
+{
+    sql::Connection db(path,false);
+    std::cout << "SQLite " << sqlite3_libversion() << "\n";
+    for (auto query : {
+        "SELECT n.relative_path,t.data FROM Node n LEFT JOIN Cover c ON (c.root_id,c.gen,c.album_id,c.sort_mode)=(n.root_id,n.gen,n.node_id,0) LEFT JOIN Thumbnail t ON (t.root_id,t.gen,t.image_id)=(c.root_id,c.gen,c.image_id) WHERE n.root_id=? AND n.gen=? AND n.parent_id=? AND n.name_rank<? ORDER BY n.name_rank DESC LIMIT 13",
+        "SELECT relative_path FROM ImageEntry WHERE root_id=? AND gen=? AND album_id=? AND name_rank<? ORDER BY name_rank DESC LIMIT 51",
+        "SELECT data FROM Thumbnail WHERE root_id=? AND gen=? AND image_id=?" })
+    {
+        std::string explain = std::string("EXPLAIN QUERY PLAN ") + query;
+        sql::Statement stmt(db,explain.c_str());
+        std::cout << query << '\n';
+        while (stmt.next()) std::cout << "  " << winrt::to_string(stmt.wide(3)) << '\n';
+    }
+    return 0;
+}

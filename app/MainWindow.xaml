@@ -3,11 +3,14 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <Grid x:Name="Shell" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-    <Grid Padding="16,10" ColumnSpacing="12">
+    <Grid x:Name="ViewerTools" Padding="12,10" ColumnSpacing="8">
       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <StackPanel Orientation="Horizontal" Spacing="6">
+      <Button x:Name="LibraryButton" AutomationProperties.AutomationId="Library" Content="相冊庫" IsEnabled="False"/>
       <Button x:Name="OpenButton" AutomationProperties.AutomationId="OpenFile" Style="{StaticResource AccentButtonStyle}">
         <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE8E5;" FontSize="16"/><TextBlock Text="開啟圖片"/></StackPanel>
       </Button>
+      </StackPanel>
       <TextBlock x:Name="FileLabel" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                  AutomationProperties.AutomationId="Filename"/>
       <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
@@ -27,6 +30,29 @@
         <TextBlock Text="開啟圖片以開始檢視" Style="{StaticResource SubtitleTextBlockStyle}"/>
         <TextBlock Text="JPEG、PNG、BMP" HorizontalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
       </StackPanel>
+    </Grid>
+    <Grid x:Name="LibraryPanel" Grid.RowSpan="2" Visibility="Collapsed" RowSpacing="8" Padding="12,10">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <StackPanel Orientation="Horizontal" Spacing="6">
+        <Button x:Name="UpButton" Content="上一層" AutomationProperties.AutomationId="Up"/>
+        <Button x:Name="AddButton" Content="加入資料夾" AutomationProperties.AutomationId="AddRoot" Style="{StaticResource AccentButtonStyle}"/>
+        <Button x:Name="RefreshButton" Content="重新整理" AutomationProperties.AutomationId="Refresh"/>
+        <Button x:Name="RemoveButton" Content="移除入口" AutomationProperties.AutomationId="RemoveRoot"/>
+        <Button x:Name="ViewerButton" Content="檢視器" AutomationProperties.AutomationId="Viewer"/>
+      </StackPanel>
+      <TextBlock x:Name="Breadcrumb" Grid.Row="1" TextTrimming="CharacterEllipsis" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.AutomationId="Breadcrumb"/>
+      <Grid Grid.Row="2">
+        <GridView x:Name="Tiles" IsItemClickEnabled="True" SelectionMode="None" AutomationProperties.AutomationId="AlbumItems" HorizontalContentAlignment="Stretch">
+          <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal"/></ItemsPanelTemplate></GridView.ItemsPanel>
+        </GridView>
+        <TextBlock x:Name="LibraryEmpty" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+      </Grid>
+      <Grid Grid.Row="3" ColumnSpacing="8">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <TextBlock x:Name="LibraryStatus" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="LibraryStatus"/>
+        <Button x:Name="PrevPage" Grid.Column="1" Content="上一頁" AutomationProperties.AutomationId="PrevPage"/>
+        <Button x:Name="NextPage" Grid.Column="2" Content="下一頁" AutomationProperties.AutomationId="NextPage"/>
+      </Grid>
     </Grid>
     <InfoBar x:Name="ErrorBar" Grid.Row="1" VerticalAlignment="Top" Severity="Error" IsOpen="False" AutomationProperties.AutomationId="OpenError"/>
   </Grid>

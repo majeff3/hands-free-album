@@ -1,0 +1,20 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <AlbumSource>$(MSBuildThisFileDirectory)app\</AlbumSource>
+    <SQLiteArchive>$(MSBuildThisFileDirectory)third_party\sqlite\sqlite-amalgamation-3540100.zip</SQLiteArchive>
+    <SQLiteDir>$(IntDir)sqlite\sqlite-amalgamation-3540100\</SQLiteDir>
+  </PropertyGroup>
+  <Target Name="PrepareAlbumSQLite" BeforeTargets="PrepareForBuild" Inputs="$(SQLiteArchive);$(MSBuildThisFileFullPath)" Outputs="$(SQLiteDir)sqlite3.c;$(SQLiteDir)sqlite3.h">
+    <GetFileHash Files="$(SQLiteArchive)" Algorithm="SHA256"><Output TaskParameter="Hash" PropertyName="SQLiteHash"/></GetFileHash>
+    <Error Condition="'$(SQLiteHash)' != '0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9'" Text="SQLite source archive checksum mismatch."/>
+    <Unzip SourceFiles="$(SQLiteArchive)" DestinationFolder="$(IntDir)sqlite"/>
+  </Target>
+  <ItemDefinitionGroup><ClCompile><AdditionalIncludeDirectories>$(AlbumSource);$(SQLiteDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile></ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="$(SQLiteDir)sqlite3.c">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader><CompileAs>CompileAsC</CompileAs><WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <PreprocessorDefinitions>SQLITE_OMIT_LOAD_EXTENSION;SQLITE_DQS=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="$(AlbumSource)Catalog.cpp;$(AlbumSource)Settings.cpp;$(AlbumSource)SourceFiles.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+  </ItemGroup>
+</Project>

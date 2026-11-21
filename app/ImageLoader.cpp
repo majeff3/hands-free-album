@@ -1,4 +1,5 @@
 #include "ImageLoader.h"
+#include "Catalog.h"
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.Storage.Streams.h>
@@ -51,6 +52,7 @@ namespace album
     {
         if (!supportedExtension(path)) throw hresult_invalid_argument(L"僅支援 JPEG、PNG 與 BMP 圖片。");
         if (stop.stop_requested()) throw hresult_canceled();
+        ++SourceCounters::originals;
         auto file = readResult(StorageFile::GetFileFromPathAsync(path.lexically_normal().make_preferred().native()), stop);
         auto stream = readResult(file.OpenAsync(FileAccessMode::Read), stop);
         auto decoder = readResult(BitmapDecoder::CreateAsync(stream), stop);

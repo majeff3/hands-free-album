@@ -27,6 +27,7 @@
     </ClCompile>
     <Link><SubSystem>Console</SubSystem><AdditionalDependencies>windowsapp.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
   </ItemDefinitionGroup>
-  <ItemGroup><ClCompile Include="NativeTests.cpp"/><ClCompile Include="..\app\ImageLoader.cpp"/></ItemGroup>
+  <ItemGroup><ClCompile Include="NativeTests.cpp"/><ClCompile Include="CatalogTests.cpp"/><ClCompile Include="RecoveryTests.cpp"/><ClCompile Include="..\app\ImageLoader.cpp"/></ItemGroup>
+  <Import Project="..\Library.targets" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

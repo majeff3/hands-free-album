@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([ValidateSet('Debug','Release')][string] $Configuration = 'Release')
+param([ValidateSet('Debug','Release')][string] $Configuration = 'Release', [switch] $DesktopTests)
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -7,5 +7,6 @@ $locator = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsof
 $vsRoot = & $locator -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (!$vsRoot) { throw 'Install Visual Studio with MSVC v143 and the Windows 11 SDK 10.0.22621.0.' }
 $builder = Join-Path $vsRoot 'MSBuild\Current\Bin\amd64\MSBuild.exe'
-& $builder (Join-Path $projectRoot 'HandsFreeAlbum.sln') /restore /m "/p:Configuration=$Configuration" /p:Platform=x64 /p:GenerateAppxPackageOnBuild=true /nologo
+$target = if ($DesktopTests) { 'app\HandsFreeAlbum.vcxproj' } else { 'HandsFreeAlbum.sln' }
+& $builder (Join-Path $projectRoot $target) /restore /m "/p:Configuration=$Configuration" /p:Platform=x64 "/p:AlbumDesktopTests=$($DesktopTests.IsPresent)" "/p:GenerateAppxPackageOnBuild=$(!$DesktopTests)" /nologo /v:minimal
 if ($LASTEXITCODE) { exit $LASTEXITCODE }

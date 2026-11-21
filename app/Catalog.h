@@ -1,0 +1,85 @@
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <stop_token>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace album
+{
+    namespace fs = std::filesystem;
+    using Id = std::int64_t;
+    using Bytes = std::vector<std::uint8_t>;
+
+    struct Root
+    {
+        std::string id;
+        fs::path path;
+        std::wstring name;
+        std::string fileId;
+    };
+
+    struct Settings { std::vector<Root> roots; };
+    enum class Kind { Group, Album, Image };
+
+    struct Row
+    {
+        Kind kind{};
+        fs::path relative;
+        std::wstring name;
+        Id count{}, imageId{}, rank{}, modified{};
+        Bytes cover;
+    };
+
+    struct Cursor { Id generation{}, rank{}, modified{}; };
+
+    struct Page
+    {
+        Id generation{}, lastSuccess{};
+        bool album{}, found{}, restarted{};
+        std::vector<Row> entries;
+        std::optional<Cursor> next;
+    };
+
+    struct SourceEntry
+    {
+        std::wstring name;
+        bool directory{};
+        Id modified{}, size{};
+    };
+
+    struct SourceCounters
+    {
+        inline static std::atomic<unsigned long long> directories{}, originals{};
+    };
+
+    bool nameLess(std::wstring_view left, std::wstring_view right);
+    std::vector<SourceEntry> listSource(fs::path const& directory);
+    Id directoryTime(fs::path const& directory);
+    Root identifyRoot(fs::path const& path);
+    Settings readSettings(fs::path const& data);
+    void saveSettings(fs::path const& data, Settings const& settings);
+
+    class Catalog
+    {
+    public:
+        explicit Catalog(fs::path data) : m_data(std::move(data)) {}
+        Settings initialize() const;
+        Settings settings() const;
+        Root add(fs::path const& path) const;
+        void remove(std::string const& id) const;
+        Id generation(std::string const& root) const;
+        Id rebuild(Root const& root, std::stop_token stop = {},
+                   std::function<void()> const& beforePublish = {}) const;
+        Page page(std::string const& root, fs::path const& relative, std::optional<Cursor> after = {},
+                  int folderLimit = 12, int imageLimit = 50) const;
+        Bytes thumbnail(std::string const& root, Id gen, Id imageId) const;
+        fs::path database() const { return m_data / L"library.sqlite3"; }
+    private:
+        fs::path m_data;
+    };
+}

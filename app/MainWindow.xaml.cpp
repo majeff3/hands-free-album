@@ -15,6 +15,7 @@ namespace winrt::HandsFreeAlbum::implementation
     MainWindow::MainWindow()
     {
         InitializeComponent();
+        SetupLibrary();
         // At 100% scaling this leaves an 800 x 600 DIP image area below the toolbar.
         AppWindow().ResizeClient({800, 652});
         OpenButton().Click([this](auto&&, auto&&) { SelectFile(); });
@@ -28,6 +29,8 @@ namespace winrt::HandsFreeAlbum::implementation
         Viewport().SizeChanged([this](auto&&, auto&&) { LayoutPhoto(false); });
         Closed([this](auto&&, auto&&) {
             m_closed = true;
+            for (auto& job : m_scans) job.second.request_stop();
+            ++m_navigation;
             m_view.close();
             m_detailTimer.Stop();
             m_openStop.request_stop();

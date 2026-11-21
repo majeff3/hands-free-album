@@ -43,6 +43,8 @@
   <PropertyGroup>
     <OutDir>$(MSBuildProjectDirectory)\..\build\$(Platform)\$(Configuration)\</OutDir>
     <IntDir>$(BaseIntermediateOutputPath)$(Platform)\$(Configuration)\</IntDir>
+    <IntDir Condition="'$(AlbumDesktopTests)'=='true'">$(BaseIntermediateOutputPath)desktop-tests\$(Platform)\$(Configuration)\</IntDir>
+    <OutDir Condition="'$(AlbumDesktopTests)'=='true'">$(MSBuildProjectDirectory)\..\build\desktop-tests\$(Platform)\$(Configuration)\</OutDir>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -70,8 +72,14 @@
     <ClCompile Include="pch.cpp"><PrecompiledHeader>Create</PrecompiledHeader></ClCompile>
     <ClCompile Include="ImageLoader.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="MainWindow.xaml.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="MainWindow.Library.cpp" />
     <ClCompile Include="App.xaml.cpp"><DependentUpon>App.xaml</DependentUpon></ClCompile>
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
   </ItemGroup>
+  <ItemDefinitionGroup Condition="'$(AlbumDesktopTests)'=='true'">
+    <ClCompile><PreprocessorDefinitions>ALBUM_DESKTOP_TESTS;%(PreprocessorDefinitions)</PreprocessorDefinitions><AdditionalIncludeDirectories>$(MSBuildProjectDirectory);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup Condition="'$(AlbumDesktopTests)'=='true'"><ClCompile Include="..\tests\DesktopHarness.cpp"/></ItemGroup>
+  <Import Project="..\Library.targets" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

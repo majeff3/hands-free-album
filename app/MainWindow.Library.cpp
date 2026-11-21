@@ -1,0 +1,321 @@
+#include "pch.h"
+#include "MainWindow.xaml.h"
+#include <ctime>
+#include <shlobj.h>
+#ifdef ALBUM_DESKTOP_TESTS
+#include "../tests/DesktopEnvironment.h"
+#endif
+#pragma comment(lib,"shell32.lib")
+
+using namespace winrt;
+using namespace Microsoft::UI::Xaml;
+using namespace Microsoft::UI::Xaml::Controls;
+using namespace Microsoft::UI::Xaml::Media;
+using namespace Microsoft::UI::Xaml::Media::Imaging;
+using namespace Windows::Storage::Streams;
+
+namespace winrt::HandsFreeAlbum::implementation
+{
+    namespace
+    {
+        hstring errorText()
+        {
+            try { throw; }
+            catch (hresult_error const& e) { return e.message(); }
+            catch (std::exception const& e) { return to_hstring(e.what()); }
+            catch (...) { return L"無法完成相冊操作。"; }
+        }
+        hstring updateTime(album::Id seconds)
+        {
+            if (!seconds) return {};
+            auto t = static_cast<std::time_t>(seconds);
+            std::tm local{};
+            if (localtime_s(&local,&t)) return {};
+            wchar_t text[32]{};
+            std::wcsftime(text,32,L"%Y-%m-%d %H:%M",&local);
+            return L"上次更新 " + hstring(text);
+        }
+    }
+
+    void MainWindow::SetupLibrary()
+    {
+        Shell().Loaded([this](auto&&,auto&&){ if (!m_catalog) InitializeLibrary(); });
+        LibraryButton().Click([this](auto&&,auto&&){ ShowLibrary(true); });
+        ViewerButton().Click([this](auto&&,auto&&){ ShowLibrary(false); });
+        AddButton().Click([this](auto&&,auto&&){ EditRoots(true); });
+        RemoveButton().Click([this](auto&&,auto&&){ EditRoots(false); });
+        RefreshButton().Click([this](auto&&,auto&&){ if (m_root) Scan(*m_root); });
+        UpButton().Click([this](auto&&,auto&&){
+            if (m_folder.empty()) Navigate(std::nullopt);
+            else Navigate(m_root,m_folder.parent_path());
+        });
+        NextPage().Click([this](auto&&,auto&&){ if (m_page.next) { m_pages.push_back(m_page.next); Browse(); } });
+        PrevPage().Click([this](auto&&,auto&&){ if (m_pages.size()>1) { m_pages.pop_back(); Browse(); } });
+        Tiles().ItemClick([this](auto&&,ItemClickEventArgs const& args){
+            auto item = args.ClickedItem().as<FrameworkElement>();
+            auto index = unbox_value<uint32_t>(item.Tag());
+            if (!m_root)
+            {
+                if (index<m_settings.roots.size()) Navigate(m_settings.roots[index]);
+            }
+            else if (index<m_page.entries.size())
+            {
+                auto const& entry=m_page.entries[index];
+                auto path=entry.relative;
+                if (entry.kind==album::Kind::Image) { auto absolute=m_root->path/path; ShowLibrary(false); OpenPhoto(absolute); }
+                else Navigate(m_root,path);
+            }
+        });
+    }
+
+    fire_and_forget MainWindow::InitializeLibrary()
+    {
+        auto life=get_strong();
+        apartment_context ui;
+        album::Settings settings;
+        std::vector<album::Root> pending;
+        hstring error;
+        try
+        {
+#ifdef ALBUM_DESKTOP_TESTS
+            std::filesystem::path directory(testVariable(L"HFA_UI_DATA"));
+#else
+            PWSTR local{};
+            check_hresult(SHGetKnownFolderPath(FOLDERID_LocalAppData,KF_FLAG_DEFAULT,nullptr,&local));
+            std::unique_ptr<wchar_t,decltype(&CoTaskMemFree)> path(local,CoTaskMemFree);
+            auto directory=std::filesystem::path(path.get())/L"HandsFreeAlbum";
+#endif
+            m_catalog=std::make_shared<album::Catalog>(directory);
+            co_await resume_background();
+            settings=m_catalog->initialize();
+            for (auto const& root:settings.roots) if (!m_catalog->generation(root.id)) pending.push_back(root);
+        }
+        catch (...) { error=errorText(); }
+        co_await ui;
+        if (m_closed) co_return;
+        if (!error.empty()) { ShowError(L"無法載入相冊庫",error); co_return; }
+        m_settings=std::move(settings);
+        LibraryButton().IsEnabled(true);
+        if (!m_settings.roots.empty() && m_path.empty() && !m_loading && !m_selecting) ShowLibrary(true);
+        for (auto& root:pending) Scan(root);
+#ifdef ALBUM_DESKTOP_TESTS
+        RunDesktopTests();
+#endif
+    }
+
+    void MainWindow::ShowLibrary(bool visible)
+    {
+        ++m_navigation;
+        m_inLibrary=visible;
+        if (visible)
+        {
+            m_view.begin(); m_openStop.request_stop(); m_detailStop.request_stop(); ++m_qualityTicket;
+            m_detailTimer.Stop(); m_loading=false;
+        }
+        ErrorBar().IsOpen(false);
+        ViewerTools().Visibility(visible?Visibility::Collapsed:Visibility::Visible);
+        Viewport().Visibility(visible?Visibility::Collapsed:Visibility::Visible);
+        LibraryPanel().Visibility(visible?Visibility::Visible:Visibility::Collapsed);
+        if (visible) Browse();
+        else { Shell().UpdateLayout(); LayoutPhoto(false); }
+    }
+
+    void MainWindow::Navigate(std::optional<album::Root> root,std::filesystem::path folder)
+    {
+        m_root=std::move(root);
+        m_folder=std::move(folder);
+        m_pages.assign(1,std::nullopt);
+        Browse();
+    }
+
+    fire_and_forget MainWindow::Browse()
+    {
+        auto life=get_strong();
+        auto revision=++m_navigation;
+        if (!m_inLibrary || m_closed) co_return;
+        if (m_pages.empty()) m_pages.emplace_back();
+        auto root=m_root; auto folder=m_folder; auto cursor=m_pages.back();
+        std::wstring trail=L"相冊庫";
+        if (root)
+        {
+            trail+=L"  /  "+root->name;
+            for (auto const& part:folder) trail+=L"  /  "+part.native();
+        }
+        Breadcrumb().Text(trail);
+        Tiles().IsEnabled(false);
+        UpButton().IsEnabled(root.has_value());
+        AddButton().IsEnabled(!m_changingRoots);
+        RemoveButton().IsEnabled(root.has_value() && !m_changingRoots);
+        RefreshButton().IsEnabled(root.has_value() && !m_scans.contains(root->id));
+        PrevPage().IsEnabled(false); NextPage().IsEnabled(false);
+        album::Page page;
+        hstring error;
+        if (root)
+        {
+            apartment_context ui;
+            co_await resume_background();
+            try { page=m_catalog->page(root->id,folder,cursor); }
+            catch (...) { error=errorText(); }
+            co_await ui;
+            if (revision!=m_navigation || m_closed) co_return;
+        }
+        if (page.restarted) m_pages.assign(1,std::nullopt);
+        m_page=std::move(page);
+        DrawPage();
+        if (!error.empty()) ShowError(L"無法讀取相冊索引",error);
+    }
+
+    void MainWindow::DrawPage()
+    {
+        auto items=Tiles().Items();
+        items.Clear();
+        hstring status,empty;
+        if (!m_root)
+        {
+            for (size_t i=0;i<m_settings.roots.size();++i) AddTile(i,hstring(m_settings.roots[i].name),album::Kind::Group,0);
+            if (m_settings.roots.empty()) empty=L"加入資料夾以建立相冊庫";
+        }
+        else
+        {
+            for(size_t i=0;i<m_page.entries.size();++i)
+            {
+                auto const& r=m_page.entries[i]; AddTile(i,hstring(r.name),r.kind,r.count);
+            }
+            if (m_page.entries.empty()) empty=L"尚無圖片";
+            status=updateTime(m_page.lastSuccess);
+            if (m_scans.contains(m_root->id)) status=L"正在建立索引…  "+status;
+            else if (m_scanErrors.contains(m_root->id)) status=L"更新失敗，可重新整理。"+status;
+        }
+        LibraryEmpty().Text(empty); LibraryStatus().Text(status);
+        Tiles().IsEnabled(true);
+        PrevPage().IsEnabled(m_pages.size()>1);
+        NextPage().IsEnabled(m_page.next.has_value());
+    }
+
+    void MainWindow::AddTile(std::size_t index,hstring const& name,album::Kind kind,album::Id count)
+    {
+        StackPanel tile;
+        tile.Width(140); tile.Spacing(3); tile.Margin({4,4,4,4});
+        tile.Tag(box_value(static_cast<uint32_t>(index)));
+        Automation::AutomationProperties::SetName(tile,name);
+        Grid canvas; canvas.Height(84);
+        canvas.Background(SolidColorBrush(Windows::UI::Color{18,120,120,120}));
+        if (kind==album::Kind::Group)
+        {
+            FontIcon icon; icon.Glyph(L"\uE8B7"); icon.FontSize(34); canvas.Children().Append(icon);
+        }
+        else
+        {
+            Image image; image.Stretch(Stretch::Uniform);
+            image.Loaded([weak=get_weak(),index,revision=m_navigation](IInspectable const& sender,auto&&){
+                if (auto self=weak.get()) {auto im=sender.as<Image>(); if (!im.Source()) self->LoadThumb(im,index,revision);}
+            });
+            canvas.Children().Append(image);
+        }
+        tile.Children().Append(canvas);
+        TextBlock title; title.Text(name); title.TextTrimming(TextTrimming::CharacterEllipsis); tile.Children().Append(title);
+        if (kind==album::Kind::Album)
+        {
+            TextBlock size; size.Text(to_hstring(count)+L" 張圖片"); size.FontSize(12); tile.Children().Append(size);
+        }
+        ToolTipService::SetToolTip(tile,box_value(!m_root ? hstring(m_settings.roots[index].path.native()) : name));
+        Tiles().Items().Append(tile);
+    }
+
+    fire_and_forget MainWindow::LoadThumb(Image image,std::size_t index,std::uint64_t revision)
+    {
+        auto life=get_strong();
+        if (!m_root || revision!=m_navigation || index>=m_page.entries.size()) co_return;
+        auto const& entry=m_page.entries[index];
+        auto bytes=entry.cover;
+        auto id=entry.imageId; auto root=m_root->id; auto gen=m_page.generation;
+        apartment_context ui;
+        if (bytes.empty())
+        {
+            co_await resume_background();
+            try { bytes=m_catalog->thumbnail(root,gen,id); } catch (...) {}
+            co_await ui;
+        }
+        if (bytes.empty() || m_closed || revision!=m_navigation) co_return;
+        try
+        {
+            InMemoryRandomAccessStream stream;
+            DataWriter writer(stream); writer.WriteBytes(bytes); co_await writer.StoreAsync(); writer.DetachStream();
+            stream.Seek(0);
+            BitmapImage bitmap; co_await bitmap.SetSourceAsync(stream);
+            if (!m_closed && revision==m_navigation) image.Source(bitmap);
+        }
+        catch (hresult_error const&) {}
+    }
+
+    fire_and_forget MainWindow::EditRoots(bool add)
+    {
+        auto life=get_strong();
+        if (m_changingRoots || (!add && !m_root)) co_return;
+        m_changingRoots=true; AddButton().IsEnabled(false); RemoveButton().IsEnabled(false);
+        apartment_context ui;
+        std::optional<album::Root> selected;
+        album::Settings settings;
+        bool changed=false,needsScan=false;
+        hstring error;
+        try
+        {
+            if (add)
+            {
+                Microsoft::Windows::Storage::Pickers::FolderPicker picker(AppWindow().Id());
+                auto result=co_await picker.PickSingleFolderAsync();
+                if (result && !m_closed)
+                {
+                    std::filesystem::path path=result.Path().c_str();
+                    co_await resume_background();
+                    selected=m_catalog->add(path); needsScan=!m_catalog->generation(selected->id); changed=true;
+                }
+            }
+            else
+            {
+                auto removed=m_root->id;
+                if (m_scans.contains(removed)) m_scans.at(removed).request_stop();
+                co_await resume_background();
+                m_catalog->remove(removed); changed=true;
+            }
+            if (changed) settings=m_catalog->settings();
+        }
+        catch (...) { error=errorText(); }
+        co_await ui;
+        if (m_closed) co_return;
+        m_changingRoots=false;
+        if (changed && error.empty())
+        {
+            m_settings=std::move(settings);
+            Navigate(selected);
+            if (needsScan) Scan(*selected);
+        }
+        else Browse();
+        if (!error.empty()) ShowError(L"無法更新相冊資料夾",error);
+    }
+
+    fire_and_forget MainWindow::Scan(album::Root root)
+    {
+        auto life=get_strong();
+        if (m_scans.contains(root.id)) co_return;
+        auto stop=m_scans[root.id].get_token(); m_scanErrors.erase(root.id);
+        if (m_inLibrary && m_root && m_root->id==root.id)
+        {
+            RefreshButton().IsEnabled(false); LibraryStatus().Text(L"正在建立索引…");
+        }
+        apartment_context ui;
+        hstring error;
+        co_await resume_background();
+        try { m_catalog->rebuild(root,stop); }
+        catch (...) { error=errorText(); }
+        co_await ui;
+        m_scans.erase(root.id);
+        if (m_closed || stop.stop_requested()) co_return;
+        if (!error.empty()) m_scanErrors[root.id]=error;
+        if (m_inLibrary && m_root && m_root->id==root.id)
+        {
+            if (!error.empty()) ShowError(L"相冊更新失敗",error);
+            Browse();
+        }
+    }
+}

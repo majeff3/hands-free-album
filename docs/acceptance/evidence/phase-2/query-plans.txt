@@ -1,0 +1,9 @@
+SQLite 3.54.1
+SELECT n.relative_path,t.data FROM Node n LEFT JOIN Cover c ON (c.root_id,c.gen,c.album_id,c.sort_mode)=(n.root_id,n.gen,n.node_id,0) LEFT JOIN Thumbnail t ON (t.root_id,t.gen,t.image_id)=(c.root_id,c.gen,c.image_id) WHERE n.root_id=? AND n.gen=? AND n.parent_id=? AND n.name_rank<? ORDER BY n.name_rank DESC LIMIT 13
+  SEARCH n USING INDEX node_name (root_id=? AND gen=? AND parent_id=? AND name_rank<?)
+  SEARCH c USING PRIMARY KEY (root_id=? AND gen=? AND album_id=? AND sort_mode=?) LEFT-JOIN
+  SEARCH t USING PRIMARY KEY (root_id=? AND gen=? AND image_id=?) LEFT-JOIN
+SELECT relative_path FROM ImageEntry WHERE root_id=? AND gen=? AND album_id=? AND name_rank<? ORDER BY name_rank DESC LIMIT 51
+  SEARCH ImageEntry USING INDEX image_name (root_id=? AND gen=? AND album_id=? AND name_rank<?)
+SELECT data FROM Thumbnail WHERE root_id=? AND gen=? AND image_id=?
+  SEARCH Thumbnail USING PRIMARY KEY (root_id=? AND gen=? AND image_id=?)
