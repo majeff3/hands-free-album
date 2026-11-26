@@ -1,0 +1,97 @@
+#include <windows.h>
+#include "CatalogOrder.h"
+#include "Database.h"
+#include "ImageLoader.h"
+#include <algorithm>
+
+namespace album
+{
+    bool samePath(fs::path const& a,fs::path const& b)
+    {
+        return CompareStringOrdinal(a.c_str(),-1,b.c_str(),-1,TRUE)==CSTR_EQUAL;
+    }
+
+    namespace
+    {
+        fs::path underRoot(fs::path const& photo,fs::path const& root)
+        {
+            auto part=photo.begin();
+            for (auto const& component:root)
+            {
+                if (part==photo.end() || !samePath(*part,component)) return {};
+                ++part;
+            }
+            fs::path relative;
+            for (;part!=photo.end();++part) relative/=*part;
+            return relative;
+        }
+
+        Id findAlbum(sql::Connection const& db,Root const& root,Id gen,fs::path const& relative)
+        {
+            constexpr char lookup[]="SELECT album_id FROM ImageEntry WHERE root_id=? AND gen=? AND relative_path=?";
+            auto lookupWith=[&](std::string query)->Id {
+                sql::Statement entry(db,query.c_str());
+                entry.bind(1,root.id); entry.bind(2,gen); entry.bind(3,relative.native());
+                return entry.next() ? entry.number(0) : 0;
+            };
+            if (auto album=lookupWith(lookup)) return album;
+            // FileOpenPicker can return a spelling with different Windows path casing.
+            return lookupWith(std::string(lookup)+" COLLATE windows_path");
+        }
+    }
+
+    Playlist Catalog::playlist(fs::path const& photo,Sort sort,std::string const& preferredRoot) const
+    {
+        auto path=fs::absolute(photo).lexically_normal().make_preferred();
+        if (!fs::is_regular_file(path)) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND),L"目前圖片已移動，請重新選圖。");
+        auto roots=settings().roots;
+        std::stable_sort(roots.begin(),roots.end(),[&](auto const& a,auto const& b) {
+            if ((a.id==preferredRoot)!=(b.id==preferredRoot)) return a.id==preferredRoot;
+            return a.path.native().size()>b.path.native().size();
+        });
+        Playlist result;
+        bool exact=false;
+        auto append=[&](fs::path item) {
+            if (item==path) { result.current=result.paths.size(); exact=true; }
+            else if (!exact && samePath(item,path)) result.current=result.paths.size();
+            result.paths.push_back(std::move(item));
+        };
+        {
+            sql::Connection db(database(),false);
+            db.check(sqlite3_create_collation(db.handle,"windows_path",SQLITE_UTF16,nullptr,
+                [](void*,int na,void const* a,int nb,void const* b) {
+                    return CompareStringOrdinal(static_cast<wchar_t const*>(a),na/2,
+                        static_cast<wchar_t const*>(b),nb/2,TRUE)-CSTR_EQUAL;
+                }));
+            sql::Transaction read(db,false);
+            for (auto const& root:roots)
+            {
+                auto relative=underRoot(path,root.path);
+                if (relative.empty()) continue;
+                sql::Statement generation(db,"SELECT active_gen FROM RootState WHERE root_id=?");
+                generation.bind(1,root.id);
+                if (!generation.next()) continue;
+                auto gen=generation.number(0);
+                auto album=findAlbum(db,root,gen,relative);
+                if (!album) continue;
+                std::string query="SELECT n.relative_path FROM ImageEntry n WHERE n.root_id=? AND n.gen=? AND n.album_id=? ORDER BY ";
+                query+=orderBy(sort);
+                sql::Statement entries(db,query.c_str());
+                entries.bind(1,root.id); entries.bind(2,gen); entries.bind(3,album);
+                while (entries.next()) append(root.path/entries.wide(0));
+                return result;
+            }
+        }
+        auto siblings=listSource(path.parent_path());
+        std::erase_if(siblings,[](auto const& e){ return e.directory || !supportedExtension(e.name); });
+        if (sort==Sort::NameDesc) std::reverse(siblings.begin(),siblings.end());
+        if (sort==Sort::DateAsc || sort==Sort::DateDesc)
+            std::stable_sort(siblings.begin(),siblings.end(),[sort](auto const& a,auto const& b) {
+                return sort==Sort::DateAsc ? a.modified<b.modified : a.modified>b.modified;
+            });
+        for (auto const& entry:siblings) append(path.parent_path()/entry.name);
+        if (result.paths.empty() || !samePath(result.paths[result.current],path))
+            throw winrt::hresult_error(E_FAIL,L"目前圖片已移動，請重新選圖。");
+        return result;
+    }
+}

@@ -46,6 +46,11 @@ namespace album
         }
         std::string text{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
         auto object = JsonObject::Parse(to_hstring(text));
+        auto sort = object.GetNamedNumber(L"sort",0);
+        auto duration = object.GetNamedNumber(L"durationMs",3000);
+        if (sort>=0 && sort<=3 && static_cast<int>(sort)==sort) result.sort=static_cast<Sort>(static_cast<int>(sort));
+        if (duration>=500 && duration<=30000 && static_cast<int>(duration)==duration && static_cast<int>(duration)%500==0)
+            result.durationMs=static_cast<int>(duration);
         for (auto const& value : object.GetNamedArray(L"roots"))
         {
             auto row = value.GetObject();
@@ -71,6 +76,8 @@ namespace album
         }
         JsonObject object;
         object.Insert(L"roots",rows);
+        object.Insert(L"sort",JsonValue::CreateNumberValue(static_cast<int>(settings.sort)));
+        object.Insert(L"durationMs",JsonValue::CreateNumberValue(settings.durationMs));
         auto text = to_string(object.Stringify());
         auto temp = data / L"settings.json.tmp";
         auto raw = CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
@@ -82,5 +89,23 @@ namespace album
         check_bool(FlushFileBuffers(raw));
         stream.close();
         check_bool(MoveFileExW(temp.c_str(),(data/L"settings.json").c_str(),MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH));
+    }
+
+    void Catalog::setSort(Sort sort) const
+    {
+        if (sort<Sort::NameDesc || sort>Sort::DateDesc) throw hresult_invalid_argument();
+        FileLock lock(m_data/L"settings.lock");
+        auto entries=readSettings(m_data);
+        entries.sort=sort;
+        saveSettings(m_data,entries);
+    }
+
+    void Catalog::setDuration(int milliseconds) const
+    {
+        if (milliseconds<500 || milliseconds>30000 || milliseconds%500) throw hresult_invalid_argument();
+        FileLock lock(m_data/L"settings.lock");
+        auto entries=readSettings(m_data);
+        entries.durationMs=milliseconds;
+        saveSettings(m_data,entries);
     }
 }

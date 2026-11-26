@@ -1,4 +1,5 @@
 #include "Catalog.h"
+#include "CatalogOrder.h"
 #include "Database.h"
 #include "FileLock.h"
 #include "ImageLoader.h"
@@ -43,15 +44,49 @@ CREATE TABLE Cover(root_id TEXT,gen INTEGER,album_id INTEGER,sort_mode INTEGER,i
 PRAGMA user_version=1;
 )sql";
 
-        void prepareDatabase(fs::path const& path)
+        Id version(Connection const& db)
+        {
+            Statement ver(db,"PRAGMA user_version");
+            ver.next();
+            return ver.number(0);
+        }
+
+        void addCovers(Connection const& db,std::string const* root = nullptr,Id gen = 0)
+        {
+            for (auto mode : {Sort::NameAsc,Sort::DateAsc,Sort::DateDesc})
+            {
+                std::string query="INSERT INTO Cover SELECT a.root_id,a.gen,a.node_id,?1,"
+                    "(SELECT n.image_id FROM ImageEntry n WHERE (n.root_id,n.gen,n.album_id)=(a.root_id,a.gen,a.node_id) ORDER BY ";
+                query+=orderBy(mode);
+                query+=" LIMIT 1) FROM Node a WHERE a.kind=1";
+                if (root) query+=" AND a.root_id=?2 AND a.gen=?3";
+                Statement choose(db,query.c_str());
+                choose.bind(1,static_cast<int>(mode));
+                if (root) { choose.bind(2,*root); choose.bind(3,gen); }
+                choose.run();
+            }
+        }
+
+        void prepareDatabase(fs::path const& path,int wanted,std::function<void()> const& beforeCommit)
         {
             Connection db(path,true);
             db.exec("PRAGMA journal_mode=WAL");
+            std::optional<FileLock> upgradeLock;
+            if (version(db)==1 && wanted==2) upgradeLock.emplace(path.parent_path()/L"scan.lock");
             Transaction tx(db,true);
-            Statement ver(db,"PRAGMA user_version");
-            ver.next();
-            if (ver.number(0)==0) db.exec(schema);
-            else if (ver.number(0)!=1) throw hresult_error(E_FAIL,L"索引版本較新，請更新應用程式。");
+            auto current=version(db);
+            if (current>2) throw hresult_error(E_FAIL,L"索引版本較新，請更新應用程式。");
+            if (current==0) db.exec(schema);
+            if (current<2 && wanted==2)
+            {
+                db.exec("CREATE INDEX node_date_asc ON Node(root_id,gen,parent_id,mtime_utc ASC,name_rank ASC);"
+                        "CREATE INDEX node_date_desc ON Node(root_id,gen,parent_id,mtime_utc DESC,name_rank ASC);"
+                        "CREATE INDEX image_date_asc ON ImageEntry(root_id,gen,album_id,mtime_utc ASC,name_rank ASC);"
+                        "CREATE INDEX image_date_desc ON ImageEntry(root_id,gen,album_id,mtime_utc DESC,name_rank ASC);");
+                addCovers(db);
+                if (beforeCommit) beforeCommit();
+                db.exec("PRAGMA user_version=2");
+            }
             Statement probe(db,"SELECT active_gen FROM RootState LIMIT 1");
             probe.next();
             tx.commit();
@@ -211,6 +246,7 @@ PRAGMA user_version=1;
                      IS NOT (SELECT image_id FROM ImageEntry i WHERE i.root_id=n.root_id AND i.gen=n.gen AND i.album_id=n.node_id ORDER BY name_rank DESC LIMIT 1)) LIMIT 1)sql");
                 invalid.bind(1,root.id); invalid.bind(2,gen);
                 if (invalid.next()) throw hresult_error(E_FAIL,L"索引圖片數或封面不一致。");
+                if (version(db)==2) addCovers(db,&root.id,gen);
                 Statement publish(db,"UPDATE RootState SET active_gen=?,last_success=unixepoch() WHERE root_id=?");
                 publish.bind(1,gen); publish.bind(2,root.id); publish.run();
                 tx.commit();
@@ -233,12 +269,12 @@ PRAGMA user_version=1;
         return readSettings(m_data);
     }
 
-    Settings Catalog::initialize() const
+    Settings Catalog::initialize(int schemaVersion,std::function<void()> const& beforeCommit) const
     {
         fs::create_directories(m_data);
         auto entries = settings();
         auto path = database();
-        try { prepareDatabase(path); }
+        try { prepareDatabase(path,schemaVersion,beforeCommit); }
         catch (sql::Error const& error)
         {
             if (error.code!=SQLITE_CORRUPT && error.code!=SQLITE_NOTADB) throw;
@@ -247,7 +283,7 @@ PRAGMA user_version=1;
             auto uuid = Windows::Foundation::GuidHelper::CreateNewGuid();
             auto suffix = std::wstring(to_hstring(uuid));
             auto fresh = m_data/(L"recovery-"+suffix+L".sqlite3");
-            prepareDatabase(fresh);
+            prepareDatabase(fresh,schemaVersion,beforeCommit);
             entries = settings();
             for (auto const& root : entries.roots) build(m_data,fresh,root,{},{});
             { Connection clean(fresh,true); clean.exec("PRAGMA wal_checkpoint(TRUNCATE)"); }
@@ -324,7 +360,7 @@ PRAGMA user_version=1;
     }
 
     Page Catalog::page(std::string const& root,fs::path const& relative,std::optional<Cursor> after,
-                       int folderLimit,int imageLimit) const
+                       int folderLimit,int imageLimit,Sort sort) const
     {
         Connection db(database(),false);
         Transaction read(db,false);
@@ -340,14 +376,23 @@ PRAGMA user_version=1;
         result.found=true;
         result.album=node.number(1)!=0;
         int limit = std::clamp(result.album ? imageLimit : folderLimit,1,256);
-        Statement list(db,result.album ?
-            "SELECT 2,relative_path,name,0,image_id,name_rank,mtime_utc,NULL FROM ImageEntry WHERE root_id=?1 AND gen=?2 AND album_id=?3 AND name_rank<?4 ORDER BY name_rank DESC LIMIT ?5"
+        std::string query=result.album ?
+            "SELECT 2,n.relative_path,n.name,0,n.image_id,n.name_rank,n.mtime_utc,NULL FROM ImageEntry n WHERE n.root_id=?1 AND n.gen=?2 AND n.album_id=?3"
             : R"sql(SELECT n.kind,n.relative_path,n.name,n.image_count,c.image_id,n.name_rank,n.mtime_utc,t.data
-               FROM Node n LEFT JOIN Cover c ON (c.root_id,c.gen,c.album_id,c.sort_mode)=(n.root_id,n.gen,n.node_id,0)
+               FROM Node n LEFT JOIN Cover c ON (c.root_id,c.gen,c.album_id,c.sort_mode)=(n.root_id,n.gen,n.node_id,?6)
                LEFT JOIN Thumbnail t ON (t.root_id,t.gen,t.image_id)=(c.root_id,c.gen,c.image_id)
-               WHERE n.root_id=?1 AND n.gen=?2 AND n.parent_id=?3 AND n.name_rank<?4 ORDER BY n.name_rank DESC LIMIT ?5)sql");
+               WHERE n.root_id=?1 AND n.gen=?2 AND n.parent_id=?3)sql";
+        if (after) query+=afterCursor(sort);
+        query+=" ORDER BY "; query+=orderBy(sort); query+=" LIMIT ?5";
+        Statement list(db,query.c_str());
         list.bind(1,root); list.bind(2,result.generation); list.bind(3,node.number(0));
-        list.bind(4,after ? after->rank : std::numeric_limits<Id>::max()); list.bind(5,limit+1);
+        list.bind(5,limit+1);
+        if (!result.album) list.bind(6,static_cast<int>(sort));
+        if (after)
+        {
+            list.bind(4,after->rank);
+            if (sort==Sort::DateAsc || sort==Sort::DateDesc) list.bind(7,after->modified);
+        }
         while (list.next())
         {
             if (int(result.entries.size())==limit)

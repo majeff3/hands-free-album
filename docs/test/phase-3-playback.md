@@ -25,3 +25,10 @@ T3-04 與 T3-05 的期望圖如下。每次按鍵都從該列起始圖獨立執�
 | 修改日期降序 | P1 | P3 | P4 | P10 |
 
 T3-08 的慢圖案例使用 2 秒時長。從 P3 名稱降序起播，1900 ms 按右，讓 P2 於 2700 ms 才首次顯示。2000 ms 的舊期限失效，3900 ms 仍是 P2，4700 ms 才換至 P1。再讓一次自動換圖遲 800 ms 就緒，驗證新圖同樣從顯示時取得完整 2 秒。T3-06 另保存停止狀態與最後畫面。
+
+## 在 Windows 重現
+
+1. 依序執行 `scripts/Build.ps1`、`scripts/Build.ps1 -DesktopTests` 與 `scripts/Test.ps1`。後者印出本次小型資料路徑。原生測試以嵌入的 SQLite 驗證交易回滾、兩頁以上的順序及八個查詢計畫，並以可控制的單調時鐘交付過期回呼。
+2. 以 `scripts/Test-Playback.ps1 -Fixture <小型資料路徑> -Data <獨立設定目錄> -OutputDirectory <新目錄>` 測試 WinUI。測試將左右鍵訊息送到本程序具有焦點的視窗，記錄每次按鍵、顯示、到期或停止的時間與請求序號。中斷與失檔案例使用刻意延後的解碼，以及輸出目錄內的圖片副本。報告也保存四組清單與封面、調整內容區時的原始畫面。執行 `python tests/recording.py <輸出目錄> <錄影.webp>` 可按原始時間戳組合錄影。
+3. 用 `python tests/fixtures.py --perf --parent build/qa` 建立大型資料集，再用 `NativeTests.exe --build-v1-perf <空的 v1 資料目錄> <F-PERF 路徑>` 建庫。關閉所有使用該庫的程序後複製整個 v1 資料目錄，用副本執行升級與後續量測。
+4. 熱讀使用 `scripts/Test-Desktop.ps1 -Data <副本> -OutputDirectory <新目錄> -Sort <0 至 3>`，每次預熱一次再啟動 30 個獨立程序。播放時長另使用獨立副本執行 `scripts/Test-Playback.ps1 -Data <副本> -OutputDirectory <新目錄>`。每組由 P021 開始，連續顯示至 P001。取相鄰兩次顯示時間之差減去設定時長，另驗證末張到停止的時間。測試輸出目錄須各自獨立，以保留原始樣本。

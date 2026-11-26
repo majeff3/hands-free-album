@@ -2,6 +2,7 @@
 #include "MainWindow.g.h"
 #include "ImageLoader.h"
 #include "Catalog.h"
+#include "Playback.h"
 #include <map>
 #include <memory>
 
@@ -19,13 +20,35 @@ namespace winrt::HandsFreeAlbum::implementation
         bool m_loading{}, m_closed{}, m_selecting{};
         Microsoft::UI::Dispatching::DispatcherQueueTimer m_detailTimer{nullptr};
         winrt::fire_and_forget SelectFile();
-        winrt::fire_and_forget OpenPhoto(std::filesystem::path path);
+        winrt::fire_and_forget OpenPhoto(std::filesystem::path path, album::Playback::Token playbackToken = 0, std::string rootId = {});
         winrt::fire_and_forget Refine();
         album::Size ViewportSize();
         album::Size TargetPixels(double zoom);
         void LayoutPhoto(bool center);
         void UpdateZoom(int direction);
         void ShowError(winrt::hstring const& title, winrt::hstring const& message);
+        album::Playback m_player;
+        bool m_preparing{},m_savingSort{},m_catalogReady{};
+        std::string m_photoRoot;
+        std::stop_source m_preloadStop;
+        std::filesystem::path m_preloadedPath;
+        std::filesystem::file_time_type m_preloadedTime{};
+        album::DecodedPhoto m_preloaded;
+        Microsoft::UI::Xaml::Media::Imaging::SoftwareBitmapSource m_preloadedSource{nullptr};
+        Microsoft::UI::Dispatching::DispatcherQueueTimer m_playTimer{nullptr};
+        std::optional<winrt::event_token> m_render;
+        void SetupPlayback();
+        winrt::fire_and_forget ChangeSort(album::Sort mode);
+        winrt::fire_and_forget StartPlayback(int milliseconds);
+        void StopPlayback();
+        void CancelPlaybackWait();
+        void DisplayTarget();
+        void MovePlayback(int direction);
+        void PlaybackShown(album::Playback::Token token);
+        void ArmTimer(album::Playback::Token token);
+        void PlaybackFailed(album::Playback::Token token,winrt::hstring const& reason);
+        void UpdatePlayControls();
+        winrt::fire_and_forget Preload(std::filesystem::path path,album::Playback::Token token);
         std::shared_ptr<album::Catalog> m_catalog;
         album::Settings m_settings;
         std::optional<album::Root> m_root;
@@ -39,6 +62,15 @@ namespace winrt::HandsFreeAlbum::implementation
         void SetupLibrary();
 #ifdef ALBUM_DESKTOP_TESTS
         winrt::fire_and_forget RunDesktopTests();
+        struct PlayEvent {
+            album::Playback::Clock::time_point time;
+            std::string event;
+            std::filesystem::path path;
+            album::Playback::Token request;
+        };
+        std::vector<PlayEvent> m_playEvents;
+        std::filesystem::path m_delayedPhoto;
+        Windows::Foundation::IAsyncAction VerifyDesktopPlayback(std::filesystem::path fixture,std::filesystem::path output);
 #endif
         winrt::fire_and_forget InitializeLibrary();
         void ShowLibrary(bool visible);

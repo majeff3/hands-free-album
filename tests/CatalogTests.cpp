@@ -103,9 +103,9 @@ void catalogTests(fs::path const& input)
     std::cout<<"PASS T2-09 corrupt database reconstructed from saved roots\n";
 }
 
-int buildPerformanceCatalog(fs::path const& data,fs::path const& source)
+int buildPerformanceCatalog(fs::path const& data,fs::path const& source,int version)
 {
-    Catalog lib(data); lib.initialize(); auto root=lib.add(source);
+    Catalog lib(data); lib.initialize(version); auto root=lib.add(source);
     auto start=std::chrono::steady_clock::now();
     auto gen=lib.rebuild(root);
     std::cout<<"Published gen="<<gen<<" in "<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()

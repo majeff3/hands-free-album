@@ -62,7 +62,7 @@ namespace winrt::HandsFreeAlbum::implementation
             {
                 auto const& entry=m_page.entries[index];
                 auto path=entry.relative;
-                if (entry.kind==album::Kind::Image) { auto absolute=m_root->path/path; ShowLibrary(false); OpenPhoto(absolute); }
+                if (entry.kind==album::Kind::Image) { auto absolute=m_root->path/path; ShowLibrary(false); OpenPhoto(absolute,0,m_root->id); }
                 else Navigate(m_root,path);
             }
         });
@@ -75,6 +75,7 @@ namespace winrt::HandsFreeAlbum::implementation
         album::Settings settings;
         std::vector<album::Root> pending;
         hstring error;
+        hstring upgradeWarning;
         try
         {
 #ifdef ALBUM_DESKTOP_TESTS
@@ -87,7 +88,13 @@ namespace winrt::HandsFreeAlbum::implementation
 #endif
             m_catalog=std::make_shared<album::Catalog>(directory);
             co_await resume_background();
-            settings=m_catalog->initialize();
+            try { settings=m_catalog->initialize(); }
+            catch (...)
+            {
+                upgradeWarning=errorText();
+                settings=m_catalog->initialize(1);
+                settings.sort=album::Sort::NameDesc;
+            }
             for (auto const& root:settings.roots) if (!m_catalog->generation(root.id)) pending.push_back(root);
         }
         catch (...) { error=errorText(); }
@@ -95,9 +102,14 @@ namespace winrt::HandsFreeAlbum::implementation
         if (m_closed) co_return;
         if (!error.empty()) { ShowError(L"無法載入相冊庫",error); co_return; }
         m_settings=std::move(settings);
+        SortBox().SelectedIndex(static_cast<int>(m_settings.sort));
+        m_catalogReady=true;
+        SortBox().IsEnabled(upgradeWarning.empty());
+        UpdatePlayControls();
         LibraryButton().IsEnabled(true);
         if (!m_settings.roots.empty() && m_path.empty() && !m_loading && !m_selecting) ShowLibrary(true);
         for (auto& root:pending) Scan(root);
+        if (!upgradeWarning.empty()) ShowError(L"索引升級未完成，可用名稱降序瀏覽。重開後會重試。",upgradeWarning);
 #ifdef ALBUM_DESKTOP_TESTS
         RunDesktopTests();
 #endif
@@ -109,6 +121,7 @@ namespace winrt::HandsFreeAlbum::implementation
         m_inLibrary=visible;
         if (visible)
         {
+            if (m_player.active() || m_preparing) StopPlayback();
             m_view.begin(); m_openStop.request_stop(); m_detailStop.request_stop(); ++m_qualityTicket;
             m_detailTimer.Stop(); m_loading=false;
         }
@@ -122,6 +135,7 @@ namespace winrt::HandsFreeAlbum::implementation
 
     void MainWindow::Navigate(std::optional<album::Root> root,std::filesystem::path folder)
     {
+        ErrorBar().IsOpen(false);
         m_root=std::move(root);
         m_folder=std::move(folder);
         m_pages.assign(1,std::nullopt);
@@ -135,6 +149,7 @@ namespace winrt::HandsFreeAlbum::implementation
         if (!m_inLibrary || m_closed) co_return;
         if (m_pages.empty()) m_pages.emplace_back();
         auto root=m_root; auto folder=m_folder; auto cursor=m_pages.back();
+        auto sort=m_settings.sort;
         std::wstring trail=L"相冊庫";
         if (root)
         {
@@ -154,7 +169,7 @@ namespace winrt::HandsFreeAlbum::implementation
         {
             apartment_context ui;
             co_await resume_background();
-            try { page=m_catalog->page(root->id,folder,cursor); }
+            try { page=m_catalog->page(root->id,folder,cursor,12,50,sort); }
             catch (...) { error=errorText(); }
             co_await ui;
             if (revision!=m_navigation || m_closed) co_return;
@@ -181,7 +196,7 @@ namespace winrt::HandsFreeAlbum::implementation
             {
                 auto const& r=m_page.entries[i]; AddTile(i,hstring(r.name),r.kind,r.count);
             }
-            if (m_page.entries.empty()) empty=L"尚無圖片";
+            if (m_page.entries.empty()) empty=m_scans.contains(m_root->id) ? L"正在建立索引…" : L"尚無圖片";
             status=updateTime(m_page.lastSuccess);
             if (m_scans.contains(m_root->id)) status=L"正在建立索引…  "+status;
             else if (m_scanErrors.contains(m_root->id)) status=L"更新失敗，可重新整理。"+status;
@@ -286,7 +301,7 @@ namespace winrt::HandsFreeAlbum::implementation
         m_changingRoots=false;
         if (changed && error.empty())
         {
-            m_settings=std::move(settings);
+            m_settings.roots=std::move(settings.roots);
             Navigate(selected);
             if (needsScan) Scan(*selected);
         }
@@ -315,6 +330,7 @@ namespace winrt::HandsFreeAlbum::implementation
         if (m_inLibrary && m_root && m_root->id==root.id)
         {
             if (!error.empty()) ShowError(L"相冊更新失敗",error);
+            else ErrorBar().IsOpen(false);
             Browse();
         }
     }

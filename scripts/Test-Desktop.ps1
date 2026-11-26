@@ -1,10 +1,11 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Data, [Parameter(Mandatory)][string]$OutputDirectory,
-      [ValidateRange(1,30)][int]$Rounds=30)
+      [ValidateRange(1,30)][int]$Rounds=30, [ValidateRange(0,3)][int]$Sort=0, [string]$Executable)
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $exe = Join-Path $repo 'build\desktop-tests\x64\Release\HandsFreeAlbum.exe'
+if ($Executable) { $exe=(Resolve-Path -LiteralPath $Executable).Path }
 if (!(Test-Path -LiteralPath $exe)) { throw 'Run Build.ps1 -DesktopTests first.' }
 $dataPath = (Resolve-Path -LiteralPath $Data).Path
 if (!(Test-Path -LiteralPath (Join-Path $dataPath 'settings.json'))) { throw 'Prepare a performance catalog using NativeTests.exe --build-perf.' }
@@ -18,6 +19,7 @@ for ($i=0; $i -le $Rounds; $i++) {
     $start.UseShellExecute=$false
     $start.WindowStyle=[System.Diagnostics.ProcessWindowStyle]::Hidden
     $start.EnvironmentVariables['HFA_UI_DATA']=$dataPath
+    $start.EnvironmentVariables['HFA_UI_SORT']=[string]$Sort
     $start.EnvironmentVariables['HFA_UI_ROUND']=[string][Math]::Max(1,$i)
     $start.EnvironmentVariables['HFA_UI_RESULT']=$result
     if (Test-Path -LiteralPath $result) { throw "Choose a fresh output directory. $result already exists." }

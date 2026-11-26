@@ -16,6 +16,7 @@ namespace winrt::HandsFreeAlbum::implementation
     {
         InitializeComponent();
         SetupLibrary();
+        SetupPlayback();
         // At 100% scaling this leaves an 800 x 600 DIP image area below the toolbar.
         AppWindow().ResizeClient({800, 652});
         OpenButton().Click([this](auto&&, auto&&) { SelectFile(); });
@@ -29,6 +30,7 @@ namespace winrt::HandsFreeAlbum::implementation
         Viewport().SizeChanged([this](auto&&, auto&&) { LayoutPhoto(false); });
         Closed([this](auto&&, auto&&) {
             m_closed = true;
+            StopPlayback();
             for (auto& job : m_scans) job.second.request_stop();
             ++m_navigation;
             m_view.close();
@@ -50,6 +52,7 @@ namespace winrt::HandsFreeAlbum::implementation
     {
         auto lifetime = get_strong();
         if (m_selecting || m_closed) co_return;
+        if (m_player.active() || m_preparing) StopPlayback();
         m_selecting = true;
         try
         {
@@ -72,10 +75,11 @@ namespace winrt::HandsFreeAlbum::implementation
         return {std::max(1.0, size.width * scale), std::max(1.0, size.height * scale)};
     }
 
-    fire_and_forget MainWindow::OpenPhoto(std::filesystem::path path)
+    fire_and_forget MainWindow::OpenPhoto(std::filesystem::path path,album::Playback::Token playbackToken,std::string rootId)
     {
         auto lifetime = get_strong();
         apartment_context ui;
+        path=path.lexically_normal().make_preferred();
         const auto ticket = m_view.begin();
         m_openStop.request_stop();
         m_openStop = std::stop_source{};
@@ -85,22 +89,36 @@ namespace winrt::HandsFreeAlbum::implementation
         m_detailTimer.Stop();
         m_loading = true;
         auto target = TargetPixels(1);
-        album::DecodedPhoto decoded;
+        bool cached=playbackToken && m_preloadedSource && path==m_preloadedPath;
+        auto cachedTime=m_preloadedTime;
+        album::DecodedPhoto decoded=cached ? m_preloaded : album::DecodedPhoto{};
+        SoftwareBitmapSource source=cached ? m_preloadedSource : nullptr;
+#ifdef ALBUM_DESKTOP_TESTS
+        bool delay=playbackToken && path==m_delayedPhoto;
+        if (delay) m_delayedPhoto.clear();
+#endif
         hstring error;
         co_await resume_background();
-        try { decoded = album::decodePhoto(path, target, stop); }
+        try
+        {
+            if (cached) cached=std::filesystem::last_write_time(path)==cachedTime;
+            if (!cached) decoded=album::decodePhoto(path,target,stop);
+        }
         catch (hresult_error const& e) { error = album::describeImageError(e); }
         catch (...) { error = to_message(); }
+#ifdef ALBUM_DESKTOP_TESTS
+        if (delay) co_await resume_after(800ms);
+#endif
         co_await ui;
         if (!m_view.current(ticket)) co_return;
         try
         {
             if (error.empty())
             {
-                SoftwareBitmapSource source;
-                co_await source.SetBitmapAsync(decoded.bitmap);
+                if (!cached) { source=SoftwareBitmapSource(); co_await source.SetBitmapAsync(decoded.bitmap); }
                 if (!m_view.commit(ticket, decoded.original)) co_return;
                 m_path = std::move(path);
+                if (!playbackToken) m_photoRoot=std::move(rootId);
                 m_decoded = {double(decoded.bitmap.PixelWidth()), double(decoded.bitmap.PixelHeight())};
                 PhotoImage().Source(source);
                 FileLabel().Text(m_path.filename().native());
@@ -109,6 +127,14 @@ namespace winrt::HandsFreeAlbum::implementation
                 ErrorBar().IsOpen(false);
                 m_loading = false;
                 LayoutPhoto(true);
+                if (playbackToken)
+                    m_render=Media::CompositionTarget::Rendering([weak=get_weak(),playbackToken](auto&&,auto&&) {
+                        if (auto self=weak.get(); self && self->m_player.accepts(playbackToken))
+                        {
+                            self->CancelPlaybackWait();
+                            self->PlaybackShown(playbackToken);
+                        }
+                    });
                 co_return;
             }
         }
@@ -116,13 +142,14 @@ namespace winrt::HandsFreeAlbum::implementation
         if (m_view.current(ticket))
         {
             m_loading = false;
-            ShowError(L"無法開啟 " + hstring(path.filename().native()), error);
+            if (playbackToken) PlaybackFailed(playbackToken,error);
+            else ShowError(L"無法開啟 " + hstring(path.filename().native()), error);
         }
     }
 
     void MainWindow::UpdateZoom(int direction)
     {
-        if (m_path.empty()) return;
+        if (m_path.empty() || m_player.active() || m_preparing) return;
         if (direction) m_view.step(direction);
         else m_view.reset();
         LayoutPhoto(direction == 0);
@@ -147,16 +174,18 @@ namespace winrt::HandsFreeAlbum::implementation
         scroll.ChangeView(std::clamp(cx * size.width - scroll.ViewportWidth() / 2, 0.0, scroll.ScrollableWidth()),
                           std::clamp(cy * size.height - scroll.ViewportHeight() / 2, 0.0, scroll.ScrollableHeight()), nullptr, true);
         ZoomLabel().Text(to_hstring(m_view.percent()) + L"%");
-        MinusButton().IsEnabled(m_view.percent() > album::ViewerState::levels.front());
-        PlusButton().IsEnabled(m_view.percent() < album::ViewerState::levels.back());
-        FitButton().IsEnabled(true);
-        if (!m_loading) m_detailTimer.Start();
+        bool zoom=!m_player.active() && !m_preparing;
+        MinusButton().IsEnabled(zoom && m_view.percent() > album::ViewerState::levels.front());
+        PlusButton().IsEnabled(zoom && m_view.percent() < album::ViewerState::levels.back());
+        FitButton().IsEnabled(zoom);
+        UpdatePlayControls();
+        if (!m_loading && zoom) m_detailTimer.Start();
     }
 
     fire_and_forget MainWindow::Refine()
     {
         auto lifetime = get_strong();
-        if (m_path.empty() || m_loading || m_closed) co_return;
+        if (m_path.empty() || m_loading || m_closed || m_player.active() || m_preparing) co_return;
         auto target = TargetPixels(m_view.percent() / 100.0);
         auto wanted = album::fit(m_view.original(), target);
         if (m_decoded.width + 1 >= std::min(m_view.original().width, wanted.width) ||

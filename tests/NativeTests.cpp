@@ -11,7 +11,8 @@ using namespace album;
 namespace fs = std::filesystem;
 using namespace winrt::Windows::Storage::Streams;
 void catalogTests(fs::path const& fixture);
-int buildPerformanceCatalog(fs::path const& data,fs::path const& source);
+void playbackTests(fs::path const& fixture);
+int buildPerformanceCatalog(fs::path const& data,fs::path const& source,int version);
 int reportPlans(fs::path const& path);
 int crashBeforePublish(fs::path const& data,std::wstring_view id);
 #pragma comment(lib, "advapi32.lib")
@@ -57,8 +58,8 @@ int wmain(int argc, wchar_t** argv)
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         if (argc==3 && std::wstring_view(argv[1])==L"--plans") return reportPlans(argv[2]);
         if (argc==4 && std::wstring_view(argv[1])==L"--crash-at-publish") return crashBeforePublish(argv[2],argv[3]);
-        if (argc==4 && std::wstring_view(argv[1])==L"--build-perf")
-            return buildPerformanceCatalog(fs::absolute(argv[2]),fs::absolute(argv[3]));
+        if (argc==4 && (std::wstring_view(argv[1])==L"--build-perf" || std::wstring_view(argv[1])==L"--build-v1-perf"))
+            return buildPerformanceCatalog(fs::absolute(argv[2]),fs::absolute(argv[3]),std::wstring_view(argv[1])==L"--build-v1-perf"?1:2);
         if (argc != 2) throw std::runtime_error("Pass the small test fixture directory.");
         auto root = fs::absolute(argv[1]);
         auto view = root / L"F-VIEW";
@@ -126,6 +127,7 @@ int wmain(int argc, wchar_t** argv)
         requireFailure([&]{ decodePhoto(view / L"Grid.bmp", {800,600}, canceled.get_token()); }, "canceled read accepted");
         std::cout << "PASS T1-05 Large requested, BMP committed, late Large ignored, close invalidated pending request\n";
         catalogTests(root);
+        playbackTests(root);
         return 0;
     }
     catch (winrt::hresult_error const& e) { std::wcerr << e.message().c_str() << L"\n"; }

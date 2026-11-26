@@ -73,13 +73,14 @@
     <ClCompile Include="ImageLoader.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="MainWindow.xaml.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Library.cpp" />
+    <ClCompile Include="MainWindow.Playback.cpp" />
     <ClCompile Include="App.xaml.cpp"><DependentUpon>App.xaml</DependentUpon></ClCompile>
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
   </ItemGroup>
   <ItemDefinitionGroup Condition="'$(AlbumDesktopTests)'=='true'">
     <ClCompile><PreprocessorDefinitions>ALBUM_DESKTOP_TESTS;%(PreprocessorDefinitions)</PreprocessorDefinitions><AdditionalIncludeDirectories>$(MSBuildProjectDirectory);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>
   </ItemDefinitionGroup>
-  <ItemGroup Condition="'$(AlbumDesktopTests)'=='true'"><ClCompile Include="..\tests\DesktopHarness.cpp"/></ItemGroup>
+  <ItemGroup Condition="'$(AlbumDesktopTests)'=='true'"><ClCompile Include="..\tests\DesktopHarness.cpp"/><ClCompile Include="..\tests\PlaybackDesktop.cpp"/></ItemGroup>
   <Import Project="..\Library.targets" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

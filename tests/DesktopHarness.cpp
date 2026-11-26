@@ -50,11 +50,45 @@ namespace winrt::HandsFreeAlbum::implementation
         std::ofstream report(std::filesystem::path(output),std::ios::binary);
         try
         {
+            auto cases=testVariable(L"HFA_UI_CASES");
+            if (!cases.empty()) {
+                co_await VerifyDesktopPlayback(cases,std::filesystem::path(output).parent_path());
+                report<<"PASS desktop playback cases\n"; report.close(); Close(); co_return;
+            }
             auto arg=testVariable(L"HFA_UI_ROUND");
             int round=arg.empty()?1:std::stoi(arg);
             expect(!m_settings.roots.empty(),"test root missing");
             auto root=m_settings.roots.front();
+            auto play=testVariable(L"HFA_UI_PLAY_MS");
+            if (!play.empty())
+            {
+                int duration=std::stoi(play);
+                SortBox().SelectedIndex(static_cast<int>(album::Sort::NameDesc));
+                co_await until([this]{return !m_savingSort && m_settings.sort==album::Sort::NameDesc;});
+                auto path=root.path/L"A001"/L"P021.jpg";
+                ShowLibrary(false); OpenPhoto(path);
+                co_await until([&]{return m_path==path && PhotoImage().Source();});
+                co_await drawn();
+                StartPlayback(duration);
+                co_await until([this]{return !m_playEvents.empty();});
+                apartment_context ui;
+                auto end=Clock::now()+std::chrono::milliseconds(duration)*21+45s;
+                while (m_player.active() && Clock::now()<end) { co_await resume_after(100ms); co_await ui; }
+                expect(!m_player.active() && m_path.filename()==L"P001.jpg","playback did not finish on the last image");
+                expect(m_playEvents.size()==42 && m_playEvents.back().event=="end","expected twenty advances and a final stop");
+                report<<"duration_ms,event,file,ms,session,request\n"<<std::fixed<<std::setprecision(3);
+                for (auto const& e:m_playEvents)
+                    report<<duration<<','<<e.event<<','<<to_string(e.path.filename().native())<<','
+                          <<std::chrono::duration<double,std::milli>(e.time-m_playEvents.front().time).count()<<",1,"<<e.request<<"\n";
+                report.close(); Close(); co_return;
+            }
             auto startupDirs=album::SourceCounters::directories.load(), startupFiles=album::SourceCounters::originals.load();
+            auto mode=testVariable(L"HFA_UI_SORT");
+            if (!mode.empty())
+            {
+                SortBox().SelectedIndex(std::stoi(mode));
+                co_await until([this]{return !m_savingSort;});
+            }
             co_await drawn();
             auto start=Clock::now(); Navigate(root);
             co_await until([this]{

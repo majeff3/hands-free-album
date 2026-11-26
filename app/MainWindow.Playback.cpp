@@ -1,0 +1,220 @@
+#include "pch.h"
+#include "MainWindow.xaml.h"
+#include <winrt/Windows.System.h>
+
+using namespace winrt;
+using namespace Microsoft::UI::Xaml;
+using namespace Microsoft::UI::Xaml::Media;
+using namespace Microsoft::UI::Xaml::Media::Imaging;
+using Clock=album::Playback::Clock;
+
+namespace winrt::HandsFreeAlbum::implementation
+{
+    void MainWindow::SetupPlayback()
+    {
+        auto showValue=[this] {
+            auto halves=static_cast<int>(std::lround(DurationSlider().Value()*2));
+            DurationLabel().Text(to_hstring(halves/2)+(halves%2 ? L".5 秒" : L" 秒"));
+        };
+        DurationSlider().ValueChanged([showValue](auto&&,auto&&){showValue();});
+        PlaybackFlyout().Opening([this,showValue](auto&&,auto&&){
+            DurationSlider().Value(m_settings.durationMs/1000.0);
+            showValue();
+        });
+        CancelPlayButton().Click([this](auto&&,auto&&){PlaybackFlyout().Hide();});
+        StartButton().Click([this](auto&&,auto&&){
+            auto milliseconds=static_cast<int>(std::lround(DurationSlider().Value()*2))*500;
+            PlaybackFlyout().Hide();
+            StartPlayback(milliseconds);
+        });
+        StopButton().Click([this](auto&&,auto&&){StopPlayback();});
+        SortBox().SelectionChanged([this](auto&&,auto&&){
+            auto index=SortBox().SelectedIndex();
+            if (m_catalogReady && !m_savingSort && index>=0 && index!=static_cast<int>(m_settings.sort))
+                ChangeSort(static_cast<album::Sort>(index));
+        });
+        Shell().PreviewKeyDown([this](auto&&,Input::KeyRoutedEventArgs const& args){
+            using Windows::System::VirtualKey;
+            if (!m_player.active()) return;
+            if (args.Key()!=VirtualKey::Left && args.Key()!=VirtualKey::Right) return;
+            args.Handled(true);
+            MovePlayback(args.Key()==VirtualKey::Left ? -1 : 1);
+        });
+    }
+
+    fire_and_forget MainWindow::ChangeSort(album::Sort mode)
+    {
+        auto life=get_strong();
+        if (m_player.active() || m_preparing) StopPlayback();
+        m_savingSort=true;
+        UpdatePlayControls();
+        SortBox().IsEnabled(false);
+        auto previous=m_settings.sort;
+        apartment_context ui;
+        hstring error;
+        co_await resume_background();
+        try { m_catalog->setSort(mode); }
+        catch (...) {error=to_message();}
+        co_await ui;
+        if (m_closed) co_return;
+        if (error.empty()) {
+            m_settings.sort=mode;
+            m_pages.assign(1,std::nullopt);
+            if (m_inLibrary) Browse();
+        }
+        else {
+            SortBox().SelectedIndex(static_cast<int>(previous));
+            ShowError(L"無法儲存排序設定",error);
+        }
+        m_savingSort=false;
+        UpdatePlayControls();
+        SortBox().IsEnabled(true);
+    }
+
+    void MainWindow::UpdatePlayControls()
+    {
+        bool running=m_player.active() || m_preparing;
+        PlayButton().Visibility(running ? Visibility::Collapsed : Visibility::Visible);
+        StopButton().Visibility(running ? Visibility::Visible : Visibility::Collapsed);
+        PlayButton().IsEnabled(m_catalogReady && !m_savingSort && !m_path.empty() && !m_loading);
+    }
+
+    fire_and_forget MainWindow::StartPlayback(int milliseconds)
+    {
+        auto life=get_strong();
+        if (m_preparing || m_player.active() || m_path.empty() || m_loading || m_savingSort || !m_catalogReady || m_inLibrary || m_closed) co_return;
+        auto path=m_path;
+        auto root=m_photoRoot;
+        auto mode=m_settings.sort;
+        auto token=m_player.token();
+        m_preparing=true;
+        m_detailStop.request_stop(); ++m_qualityTicket; m_detailTimer.Stop();
+        UpdatePlayControls();
+        album::Playlist list;
+        hstring error;
+        apartment_context ui;
+        co_await resume_background();
+        try { list=m_catalog->playlist(path,mode,root); m_catalog->setDuration(milliseconds); }
+        catch (...) {error=to_message();}
+        co_await ui;
+        if (m_closed || token!=m_player.token()) co_return;
+        m_preparing=false;
+        if (!error.empty()) { UpdatePlayControls(); ShowError(L"無法開始播放",error); co_return; }
+        m_settings.durationMs=milliseconds;
+        token=m_player.start(std::move(list),milliseconds);
+        ErrorBar().IsOpen(false);
+        bool resized=m_view.percent()!=100;
+        m_view.reset();
+        LayoutPhoto(true);
+        Scroller().Focus(FocusState::Programmatic);
+        if (resized)
+        {
+            m_render=CompositionTarget::Rendering([weak=get_weak(),token](auto&&,auto&&){
+                if (auto self=weak.get(); self && self->m_player.accepts(token))
+                {
+                    self->CancelPlaybackWait(); self->PlaybackShown(token);
+                }
+            });
+        }
+        else PlaybackShown(token);
+    }
+
+    void MainWindow::CancelPlaybackWait()
+    {
+        if (m_playTimer) {m_playTimer.Stop(); m_playTimer=nullptr;}
+        if (m_render) { CompositionTarget::Rendering(*m_render); m_render.reset(); }
+    }
+
+    void MainWindow::StopPlayback()
+    {
+        CancelPlaybackWait();
+        m_player.stop(); m_preparing=false;
+        m_preloadStop.request_stop(); m_preloadedSource=nullptr; m_preloaded={}; m_preloadedPath.clear();
+        m_view.begin(); m_openStop.request_stop(); m_loading=false;
+        if (!m_closed) { UpdatePlayControls(); LayoutPhoto(false); }
+    }
+
+    void MainWindow::DisplayTarget()
+    {
+        CancelPlaybackWait();
+        m_view.begin(); m_openStop.request_stop(); m_loading=false;
+        m_preloadStop.request_stop();
+        if (m_path==m_player.target()) PlaybackShown(m_player.token());
+        else OpenPhoto(m_player.target(),m_player.token());
+    }
+
+    void MainWindow::MovePlayback(int direction)
+    {
+        if (!m_player.active()) return;
+        m_player.move(direction);
+        DisplayTarget();
+    }
+
+    void MainWindow::PlaybackShown(album::Playback::Token token)
+    {
+        if (!m_player.accepts(token)) return;
+        auto now=Clock::now();
+        m_player.shown(token,now);
+#ifdef ALBUM_DESKTOP_TESTS
+        m_playEvents.push_back({now,"shown",m_path,token});
+#endif
+        ArmTimer(token);
+        Preload(m_player.successor(),token);
+    }
+
+    void MainWindow::ArmTimer(album::Playback::Token token)
+    {
+        auto remaining=*m_player.deadline()-Clock::now();
+        m_playTimer=DispatcherQueue().CreateTimer();
+        m_playTimer.IsRepeating(false);
+        m_playTimer.Interval(std::max(Windows::Foundation::TimeSpan{1},std::chrono::ceil<Windows::Foundation::TimeSpan>(remaining)));
+        m_playTimer.Tick([weak=get_weak(),token](auto&&,auto&&){
+            auto self=weak.get();
+            if (!self || !self->m_player.accepts(token)) return;
+            auto now=Clock::now();
+            if (!self->m_player.expired(token,now)) { self->ArmTimer(token); return; }
+#ifdef ALBUM_DESKTOP_TESTS
+            self->m_playEvents.push_back({now,self->m_player.active() ? "expired" : "end",self->m_path,token});
+#endif
+            if (self->m_player.active()) self->DisplayTarget();
+            else self->StopPlayback();
+        });
+        m_playTimer.Start();
+    }
+
+    fire_and_forget MainWindow::Preload(std::filesystem::path path,album::Playback::Token token)
+    {
+        auto life=get_strong();
+        m_preloadStop.request_stop();
+        if (!path.empty() && m_preloadedSource && path==m_preloadedPath) co_return;
+        m_preloadedPath.clear(); m_preloaded={}; m_preloadedSource=nullptr;
+        if (path.empty()) co_return;
+        m_preloadStop=std::stop_source{};
+        auto stop=m_preloadStop.get_token();
+        auto size=TargetPixels(1);
+        album::DecodedPhoto next;
+        std::filesystem::file_time_type fileTime{};
+        apartment_context ui;
+        co_await resume_background();
+        try { fileTime=std::filesystem::last_write_time(path); next=album::decodePhoto(path,size,stop); } catch (...) {}
+        co_await ui;
+        if (!next.bitmap || !m_player.accepts(token) || stop.stop_requested()) co_return;
+        try
+        {
+            SoftwareBitmapSource source;
+            co_await source.SetBitmapAsync(next.bitmap);
+            if (!m_player.accepts(token) || stop.stop_requested()) co_return;
+            m_preloadedPath=std::move(path); m_preloaded=std::move(next); m_preloadedSource=source;
+            m_preloadedTime=fileTime;
+        }
+        catch (...) { /* The foreground request retries if preloading fails. */ }
+    }
+
+    void MainWindow::PlaybackFailed(album::Playback::Token token,hstring const& reason)
+    {
+        if (!m_player.accepts(token)) return;
+        m_player.failed(token);
+        if (m_player.active()) DisplayTarget();
+        else { StopPlayback(); ShowError(L"此方向沒有可顯示的圖片",reason); }
+    }
+}

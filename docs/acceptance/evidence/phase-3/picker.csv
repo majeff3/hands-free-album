@@ -1,0 +1,14 @@
+scenario,observation,file,playing
+indexed-file-picker,1,P3.jpg,true
+indexed-file-picker,2,P2.jpg,true
+indexed-file-picker,3,P1.jpg,true
+indexed-file-picker,4,P1.jpg,false
+outside-file-picker,1,Outside2.png,true
+outside-file-picker,2,Outside1.png,true
+outside-file-picker,3,Outside1.png,false
+unindexed-file-picker,1,P5.jpg,true
+unindexed-file-picker,2,P4.jpg,true
+unindexed-file-picker,3,P3.jpg,true
+unindexed-file-picker,4,P2.jpg,true
+unindexed-file-picker,5,P1.jpg,true
+unindexed-file-picker,6,P1.jpg,false

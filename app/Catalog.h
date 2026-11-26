@@ -23,7 +23,19 @@ namespace album
         std::string fileId;
     };
 
-    struct Settings { std::vector<Root> roots; };
+    enum class Sort { NameDesc, NameAsc, DateAsc, DateDesc };
+    struct Settings
+    {
+        std::vector<Root> roots;
+        Sort sort{Sort::NameDesc};
+        int durationMs{3000};
+    };
+    struct Playlist
+    {
+        std::vector<fs::path> paths;
+        size_t current{};
+    };
+    bool samePath(fs::path const& a,fs::path const& b);
     enum class Kind { Group, Album, Image };
 
     struct Row
@@ -68,15 +80,18 @@ namespace album
     {
     public:
         explicit Catalog(fs::path data) : m_data(std::move(data)) {}
-        Settings initialize() const;
+        Settings initialize(int schemaVersion = 2, std::function<void()> const& beforeUpgradeCommit = {}) const;
         Settings settings() const;
         Root add(fs::path const& path) const;
         void remove(std::string const& id) const;
+        void setSort(Sort sort) const;
+        void setDuration(int milliseconds) const;
         Id generation(std::string const& root) const;
         Id rebuild(Root const& root, std::stop_token stop = {},
                    std::function<void()> const& beforePublish = {}) const;
         Page page(std::string const& root, fs::path const& relative, std::optional<Cursor> after = {},
-                  int folderLimit = 12, int imageLimit = 50) const;
+                  int folderLimit = 12, int imageLimit = 50, Sort sort = Sort::NameDesc) const;
+        Playlist playlist(fs::path const& photo, Sort sort, std::string const& preferredRoot = {}) const;
         Bytes thumbnail(std::string const& root, Id gen, Id imageId) const;
         fs::path database() const { return m_data / L"library.sqlite3"; }
     private:

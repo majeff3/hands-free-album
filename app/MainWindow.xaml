@@ -10,6 +10,21 @@
       <Button x:Name="OpenButton" AutomationProperties.AutomationId="OpenFile" Style="{StaticResource AccentButtonStyle}">
         <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE8E5;" FontSize="16"/><TextBlock Text="開啟圖片"/></StackPanel>
       </Button>
+      <Button x:Name="PlayButton" Content="自動播放" AutomationProperties.AutomationId="Playback" IsEnabled="False">
+        <Button.Flyout><Flyout x:Name="PlaybackFlyout" Placement="Bottom">
+          <StackPanel Width="258" Spacing="10">
+            <TextBlock Text="每張圖片的顯示時間" Style="{StaticResource BodyStrongTextBlockStyle}"/>
+            <TextBlock x:Name="DurationLabel" AutomationProperties.AutomationId="DurationValue"/>
+            <Slider x:Name="DurationSlider" Minimum="0.5" Maximum="30" StepFrequency="0.5" Value="3"
+                    TickFrequency="0.5" SnapsTo="StepValues" AutomationProperties.Name="每張圖片的顯示秒數" AutomationProperties.AutomationId="Duration"/>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button x:Name="StartButton" Content="開始" Style="{StaticResource AccentButtonStyle}" AutomationProperties.AutomationId="StartPlayback"/>
+              <Button x:Name="CancelPlayButton" Content="取消"/>
+            </StackPanel>
+          </StackPanel>
+        </Flyout></Button.Flyout>
+      </Button>
+      <Button x:Name="StopButton" Content="停止播放" AutomationProperties.AutomationId="StopPlayback" Visibility="Collapsed"/>
       </StackPanel>
       <TextBlock x:Name="FileLabel" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                  AutomationProperties.AutomationId="Filename"/>
@@ -40,9 +55,15 @@
         <Button x:Name="RemoveButton" Content="移除入口" AutomationProperties.AutomationId="RemoveRoot"/>
         <Button x:Name="ViewerButton" Content="檢視器" AutomationProperties.AutomationId="Viewer"/>
       </StackPanel>
-      <TextBlock x:Name="Breadcrumb" Grid.Row="1" TextTrimming="CharacterEllipsis" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.AutomationId="Breadcrumb"/>
+      <ComboBox x:Name="SortBox" Grid.Row="1" HorizontalAlignment="Right" VerticalAlignment="Center"
+                AutomationProperties.Name="排序方式" AutomationProperties.AutomationId="SortMode">
+        <ComboBoxItem Content="名稱降序"/><ComboBoxItem Content="名稱升序"/>
+        <ComboBoxItem Content="修改日期升序"/><ComboBoxItem Content="修改日期降序"/>
+      </ComboBox>
+      <TextBlock x:Name="Breadcrumb" Grid.Row="1" Margin="0,0,148,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.AutomationId="Breadcrumb"/>
       <Grid Grid.Row="2">
         <GridView x:Name="Tiles" IsItemClickEnabled="True" SelectionMode="None" AutomationProperties.AutomationId="AlbumItems" HorizontalContentAlignment="Stretch">
+          <GridView.ItemContainerTransitions><TransitionCollection/></GridView.ItemContainerTransitions>
           <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal"/></ItemsPanelTemplate></GridView.ItemsPanel>
         </GridView>
         <TextBlock x:Name="LibraryEmpty" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>

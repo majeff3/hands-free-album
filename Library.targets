@@ -15,6 +15,6 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader><CompileAs>CompileAsC</CompileAs><WarningLevel>TurnOffAllWarnings</WarningLevel>
       <PreprocessorDefinitions>SQLITE_OMIT_LOAD_EXTENSION;SQLITE_DQS=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
-    <ClCompile Include="$(AlbumSource)Catalog.cpp;$(AlbumSource)Settings.cpp;$(AlbumSource)SourceFiles.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="$(AlbumSource)Catalog.cpp;$(AlbumSource)Settings.cpp;$(AlbumSource)SourceFiles.cpp;$(AlbumSource)Playlist.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
   </ItemGroup>
 </Project>
