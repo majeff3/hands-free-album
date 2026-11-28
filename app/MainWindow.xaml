@@ -24,7 +24,7 @@
           </StackPanel>
         </Flyout></Button.Flyout>
       </Button>
-      <Button x:Name="StopButton" Content="停止播放" AutomationProperties.AutomationId="StopPlayback" Visibility="Collapsed"/>
+      <Button x:Name="StopButton" Content="退出自動播放" ToolTipService.ToolTip="退出自動播放 (Esc)" AutomationProperties.AutomationId="StopPlayback" Visibility="Collapsed"/>
       </StackPanel>
       <TextBlock x:Name="FileLabel" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                  AutomationProperties.AutomationId="Filename"/>
@@ -38,7 +38,7 @@
     <Grid x:Name="Viewport" Grid.Row="1" Background="{ThemeResource LayerFillColorDefaultBrush}">
       <ScrollViewer x:Name="Scroller" HorizontalScrollMode="Enabled" VerticalScrollMode="Enabled"
                     HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" ZoomMode="Disabled">
-        <Grid x:Name="Surface"><Image x:Name="PhotoImage" AutomationProperties.AutomationId="Photo" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"/></Grid>
+        <Grid x:Name="Surface" Background="Transparent"><Image x:Name="PhotoImage" AutomationProperties.AutomationId="Photo" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"/></Grid>
       </ScrollViewer>
       <StackPanel x:Name="EmptyView" Spacing="14" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
         <FontIcon Glyph="&#xEB9F;" FontSize="44" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>

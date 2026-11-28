@@ -1,9 +1,13 @@
 #include "pch.h"
 #include "MainWindow.xaml.h"
 #include "FileLock.h"
+#include "DesktopEnvironment.h"
+#include <winrt/Microsoft.UI.Xaml.Automation.Peers.h>
+#include <winrt/Microsoft.UI.Xaml.Automation.Provider.h>
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <source_location>
 
 using namespace winrt;
 using namespace Windows::Foundation;
@@ -18,12 +22,12 @@ using Clock=album::Playback::Clock;
 namespace
 {
     void check(bool ok,char const* text) { if (!ok) throw std::runtime_error(text); }
-    IAsyncAction waitUntil(std::function<bool()> ready)
+    IAsyncAction waitUntil(std::function<bool()> ready,std::source_location where=std::source_location::current())
     {
         apartment_context ui;
         auto end=Clock::now()+15s;
         while (!ready()) {
-            check(Clock::now()<end,"visual case timed out");
+            if (Clock::now()>=end) throw hresult_error(E_FAIL,L"WinUI condition timed out at line "+to_hstring(where.line()));
             co_await resume_after(6ms); co_await ui;
         }
     }
@@ -112,7 +116,10 @@ namespace winrt::HandsFreeAlbum::implementation
             m_playEvents.clear(); StartPlayback(ms);
             co_await waitUntil([this]{return !m_playEvents.empty();});
         };
-        auto end=[this]()->IAsyncAction {co_await waitUntil([this]{return !m_player.active() && !m_preparing;});};
+        auto waitHeld=[this]()->IAsyncAction {
+            co_await waitUntil([this]{return m_player.holding();});
+            check(m_player.active() && !m_player.deadline() && StopButton().Visibility()==Visibility::Visible,"held playback lost controls or retained a deadline");
+        };
         auto folder=root.path/L"行程/卷3";
         std::ofstream trace(output/L"actions.csv",std::ios::binary);
         trace<<"sort,action,event,file,ms,session,request\n"<<std::fixed<<std::setprecision(3);
@@ -124,18 +131,62 @@ namespace winrt::HandsFreeAlbum::implementation
             trace.flush();
         };
         auto pressArrow=[this](int direction) {
-            // Deliver one complete keystroke to this WinUI process's focused input window.
-            HWND focus=GetFocus();
-            DWORD owner{};
-            check(focus && GetWindowThreadProcessId(focus,&owner) && owner==GetCurrentProcessId(),
-                  "desktop playback test window has no keyboard focus");
-            UINT key=direction<0 ? VK_LEFT : VK_RIGHT;
-            auto scan=MapVirtualKeyW(key,MAPVK_VK_TO_VSC);
-            LPARAM down=1 | (scan<<16) | (1u<<24);
             m_playEvents.push_back({Clock::now(),direction<0 ? "key-left" : "key-right",m_path,m_player.token()});
-            check(PostMessageW(focus,WM_KEYDOWN,key,down) && PostMessageW(focus,WM_KEYUP,key,down | 0xc0000000u),
-                  "could not post arrow to the test window");
+            postTestKey(direction<0 ? VK_LEFT : VK_RIGHT);
         };
+        auto wheel=[this](int delta) {
+            auto focus=testInputWindow();
+            auto mid=Viewport().TransformToVisual(Shell()).TransformPoint(
+                {float(Viewport().ActualWidth()/2),float(Viewport().ActualHeight()/2)});
+            auto scale=Shell().XamlRoot().RasterizationScale();
+            POINT point{LONG(mid.X*scale),LONG(mid.Y*scale)};
+            check(ClientToScreen(GetAncestor(focus,GA_ROOT),&point) &&
+                  PostMessageW(focus,WM_MOUSEWHEEL,MAKEWPARAM(0,static_cast<WORD>(delta)),MAKELPARAM(point.x,point.y)),
+                  "could not post wheel over the test image");
+        };
+        auto outside=fixture/L"庫外";
+        co_await open(outside/L"Outside2.png");
+        postTestKey(VK_RIGHT);
+        co_await waitUntil([this]{return m_path.filename()==L"Outside1.png";});
+        postTestKey(VK_LEFT);
+        co_await waitUntil([this]{return m_path.filename()==L"Outside2.png";});
+        wheel(60); wheel(60);
+        co_await waitUntil([this]{return m_view.percent()==125;});
+        wheel(-120);
+        co_await waitUntil([this]{return m_view.percent()==100;});
+        postTestKey(VK_ESCAPE);
+        co_await waitUntil([this]{return m_path.empty();});
+        check(!m_inLibrary && !PhotoImage().Source() && EmptyView().Visibility()==Visibility::Visible,"direct-open Esc did not clear viewer");
+
+        co_await open(outside/L"Outside2.png"); co_await begin(1000);
+        auto wheelDeadline=m_player.deadline();
+        auto wheelToken=m_player.token();
+        co_await resume_after(350ms); co_await ui;
+        wheel(240);
+        co_await waitUntil([this]{return m_view.percent()==150;});
+        m_playEvents.push_back({Clock::now(),"zoom-150",m_path,m_player.token()});
+        wheel(-120);
+        co_await waitUntil([this]{return m_view.percent()==125;});
+        m_playEvents.push_back({Clock::now(),"zoom-125",m_path,m_player.token()});
+        check(m_player.deadline()==wheelDeadline && m_player.token()==wheelToken,"wheel changed the playback clock");
+        co_await waitUntil([this]{return m_path.filename()==L"Outside1.png";});
+        check(m_view.percent()==100 && m_playEvents[3].event=="expired" && m_playEvents[3].time>=*wheelDeadline,
+              "successor did not fit at its original deadline");
+        co_await waitHeld();
+        wheel(120); co_await waitUntil([this]{return m_view.percent()==125;});
+        check(m_player.holding() && !m_player.deadline(),"wheel resumed a terminal hold");
+        m_playEvents.push_back({Clock::now(),"zoom-held-125",m_path,m_player.token()});
+        pressArrow(-1);
+        co_await waitUntil([this]{return m_path.filename()==L"Outside2.png" && m_player.deadline();});
+        check(m_view.percent()==100 && *m_player.deadline()-m_playEvents.back().time==1000ms,"left from terminal hold did not start full dwell");
+        wheel(120); co_await waitUntil([this]{return m_view.percent()==125;});
+        postTestKey(VK_ESCAPE,true);
+        co_await waitUntil([this]{return !m_player.active();});
+        co_await resume_after(100ms); co_await ui;
+        check(m_path.filename()==L"Outside2.png" && m_view.percent()==125 && PlayButton().IsEnabled(),"held Esc lost picture or zoom");
+        m_playEvents.push_back({Clock::now(),"escape-to-viewer",m_path,m_player.token()});
+        log(0,"wheel-and-resume");
+        postTestKey(VK_ESCAPE); co_await waitUntil([this]{return m_path.empty();});
         auto panorama=fixture/L"F-VIEW/Panorama.png";
         co_await open(panorama);
         auto fitWidth=m_decoded.width;
@@ -174,12 +225,12 @@ namespace winrt::HandsFreeAlbum::implementation
             co_await showPage(L"行程\\卷3"); co_await saveView(Shell(),output/("list-"+std::to_string(mode)+".png"));
             auto order=m_page.entries;
             co_await open(root.path/order.front().relative);
-            co_await begin(500); co_await end();
+            co_await begin(500); co_await waitHeld();
             size_t shown=0;
             for(auto const& e:m_playEvents) if (e.event=="shown") {
                 check(shown<order.size() && e.path.filename()==order[shown++].name,"playback diverged from displayed list");
             }
-            check(shown==5,"complete playback through all five images"); log(mode,"full");
+            check(shown==5,"complete playback through all five images"); log(mode,"full"); StopPlayback();
             for(int direction:{-1,1})
             {
                 auto initial=(mode<2?L"P3.jpg":L"P1.jpg"); co_await open(folder/initial);
@@ -199,7 +250,7 @@ namespace winrt::HandsFreeAlbum::implementation
                     co_await waitUntil([this]{return m_playEvents.size()>=5;});
                     check(m_playEvents[4].event=="shown" && m_playEvents[4].path.filename()==order.at(adjacent+1).name,
                           "wrong successor after keyboard jump");
-                } else check(next.event=="end" && !m_player.active(),"did not stop at last after keyboard jump");
+                } else check(next.event=="held" && m_player.holding(),"did not hold at last after keyboard jump");
                 log(mode,direction<0?"left":"right"); StopPlayback();
             }
         }
@@ -213,8 +264,8 @@ namespace winrt::HandsFreeAlbum::implementation
               m_playEvents[2].time-m_playEvents[1].time>=800ms && m_playEvents[3].time-m_playEvents[2].time>=2000ms &&
               m_playEvents[4].path.filename()==L"P1.jpg","late decode shortened real dwell");
         log(0,"slow-right"); StopPlayback();
-        co_await open(fixture/L"庫外/Outside2.png"); co_await begin(500); co_await end();
-        check(m_path.filename()==L"Outside1.png","direct unindexed playback"); log(0,"outside");
+        co_await open(outside/L"Outside2.png"); co_await begin(500); co_await waitHeld();
+        check(m_path.filename()==L"Outside1.png","direct unindexed playback"); log(0,"outside"); StopPlayback();
         co_await open(fitFolder/L"Wide.JPG");
         for(int i=0;i<3;++i) UpdateZoom(1);
         check(m_view.percent()==200,"pre-play zoom");
@@ -229,7 +280,12 @@ namespace winrt::HandsFreeAlbum::implementation
             if (!resized && Clock::now()-started>240ms) {
                 auto scale=Shell().XamlRoot().RasterizationScale();
                 AppWindow().ResizeClient({int(600*scale),int(852*scale)});
-                co_await waitUntil([this]{return std::abs(Viewport().ActualWidth()-600)<2;});
+                try { co_await waitUntil([this]{return std::abs(Viewport().ActualWidth()-600)<2;}); }
+                catch (...) {
+                    throw hresult_error(E_FAIL,L"Resize to 600 DIP: client pixels "+to_hstring(AppWindow().ClientSize().Width)+
+                        L", scale "+to_hstring(scale)+L", shell "+to_hstring(Shell().ActualWidth())+
+                        L", toolbar desired "+to_hstring(ViewerTools().DesiredSize().Width)+L", viewport "+to_hstring(Viewport().ActualWidth()));
+                }
                 check(m_player.deadline()==originalDeadline,"resize restarted playback clock"); resized=true;
             }
             auto size=album::fit(m_view.original(),ViewportSize());
@@ -240,23 +296,27 @@ namespace winrt::HandsFreeAlbum::implementation
             co_await saveView(Shell(),output/L"frames"/frame);
             co_await resume_after(40ms); co_await ui;
         }
-        check(resized && !m_player.active() && m_path.filename()==L"Portrait.jpeg","portrait last frame");
+        check(resized && m_player.holding() && m_path.filename()==L"Portrait.jpeg","portrait last frame");
         log(0,"fit-resize");
         co_await saveView(Shell(),output/L"last.png");
-        co_await begin(500); co_await end();
+        StopPlayback(); co_await begin(500); co_await waitHeld();
         co_await resume_after(1000ms); co_await ui;
-        check(!m_player.active() && m_path.filename()==L"Portrait.jpeg","last image advanced after stop");
-        log(0,"start-last");
+        check(m_player.holding() && m_path.filename()==L"Portrait.jpeg","last image advanced during hold");
+        log(0,"start-last"); StopPlayback();
         co_await open(root.path/L"行程/卷1/Only.png");
-        co_await begin(500); co_await end();
+        co_await begin(500); co_await waitHeld();
         co_await resume_after(1000ms); co_await ui;
-        check(!m_player.active() && m_path.filename()==L"Only.png" && m_playEvents.size()==2 &&
-              m_playEvents.back().event=="end" && m_playEvents.back().time-m_playEvents.front().time>=500ms,
-              "single-image album did not stop and retain its image");
+        check(m_player.holding() && m_path.filename()==L"Only.png" && m_playEvents.size()==2 &&
+              m_playEvents.back().event=="held" && m_playEvents.back().time-m_playEvents.front().time>=500ms,
+              "single-image album did not retain its image and mode");
+        auto peer=Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(StopButton());
+        peer.GetPattern(Automation::Peers::PatternInterface::Invoke).as<Automation::Provider::IInvokeProvider>().Invoke();
+        co_await waitUntil([this]{return !m_player.active();});
+        check(m_path.filename()==L"Only.png","exit button closed the current image");
+        m_playEvents.push_back({Clock::now(),"exit-button",m_path,m_player.token()});
         log(0,"single");
 
-        // The delayed decode must not replace the image after a reversal, stop or page change.
-        for (std::string action:{"reverse-during-load","stop-during-load","leave-and-sort"}) {
+        for (std::string action:{"reverse-during-load","escape-during-load","guarded-commands"}) {
             co_await open(folder/L"P3.jpg");
             co_await begin(2000);
             m_delayedPhoto=m_path.parent_path()/L"P2.jpg";
@@ -266,17 +326,21 @@ namespace winrt::HandsFreeAlbum::implementation
             if (action=="reverse-during-load") {
                 pressArrow(-1);
                 co_await waitUntil([this]{ return m_player.deadline().has_value(); });
-            } else if (action=="stop-during-load") {
-                StopPlayback();
+            } else if (action=="escape-during-load") {
+                postTestKey(VK_ESCAPE);
+                co_await waitUntil([this]{return !m_player.active();});
             } else {
+                check(!OpenButton().IsEnabled() && !LibraryButton().IsEnabled(),"playback exposed a conflicting command");
                 ShowLibrary(true);
                 SortBox().SelectedIndex(1);
-                co_await waitUntil([this]{ return !m_savingSort && m_settings.sort==album::Sort::NameAsc; });
+                OpenPhoto(fitFolder/L"Portrait.jpeg"); SelectFile();
+                check(!m_inLibrary && !m_selecting && !m_savingSort && m_settings.sort==album::Sort::NameDesc &&
+                      SortBox().SelectedIndex()==0,"playback allowed a conflicting command");
             }
             co_await resume_after(950ms); co_await ui;
-            check(m_path.filename()==L"P3.jpg" && PhotoImage().Source()==displayed && !m_loading,
-                  "a superseded decode changed the visible photo");
-            check(m_player.active()==(action=="reverse-during-load"),"unexpected player state after interruption");
+            if (action=="guarded-commands") check(m_path.filename()==L"P2.jpg" && m_player.deadline(),"guarded commands interrupted playback");
+            else check(m_path.filename()==L"P3.jpg" && PhotoImage().Source()==displayed && !m_loading,"a superseded decode changed the visible photo");
+            check(m_player.active()==(action!="escape-during-load"),"unexpected player state after interruption");
             m_playEvents.push_back({Clock::now(),"verified",m_path,m_player.token()});
             log(0,action);
             StopPlayback();
@@ -300,11 +364,11 @@ namespace winrt::HandsFreeAlbum::implementation
             if (allMissing) fs::rename(copied/L"P1.jpg",copied/L"P1.off");
             co_await ui;
             pressArrow(1);
-            co_await end();
+            co_await waitHeld();
             if (allMissing) {
                 check(m_path.filename()==L"P3.jpg" && PhotoImage().Source()==displayed && ErrorBar().IsOpen(),
                       "missing successors did not retain the last image and show an error");
-                m_playEvents.push_back({Clock::now(),"stopped-error",m_path,m_player.token()});
+                m_playEvents.push_back({Clock::now(),"held-error",m_path,m_player.token()});
             } else {
                 check(m_path.filename()==L"P1.jpg" && !ErrorBar().IsOpen(),"missing cached file was not skipped");
             }
@@ -312,6 +376,7 @@ namespace winrt::HandsFreeAlbum::implementation
                 return event.event=="shown" && event.path.filename()==L"P2.jpg";
             }),"displayed cached pixels after the original disappeared");
             log(0,allMissing ? "all-successors-missing" : "cached-file-missing");
+            StopPlayback();
             co_await resume_background();
             fs::rename(copied/L"P2.off",copied/L"P2.jpg");
             if (allMissing) fs::rename(copied/L"P1.off",copied/L"P1.jpg");

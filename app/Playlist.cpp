@@ -13,6 +13,15 @@ namespace album
 
     namespace
     {
+        Playlist locateCurrent(std::vector<fs::path> paths,fs::path const& photo)
+        {
+            auto it=std::find(paths.begin(),paths.end(),photo);
+            if (it==paths.end()) it=std::find_if(paths.begin(),paths.end(),[&](auto const& item){return samePath(item,photo);});
+            if (it==paths.end()) throw winrt::hresult_error(E_FAIL,L"目前圖片已移動，請重新選圖。");
+            auto index=static_cast<size_t>(it-paths.begin());
+            return {std::move(paths),index};
+        }
+
         fs::path underRoot(fs::path const& photo,fs::path const& root)
         {
             auto part=photo.begin();
@@ -49,13 +58,6 @@ namespace album
             if ((a.id==preferredRoot)!=(b.id==preferredRoot)) return a.id==preferredRoot;
             return a.path.native().size()>b.path.native().size();
         });
-        Playlist result;
-        bool exact=false;
-        auto append=[&](fs::path item) {
-            if (item==path) { result.current=result.paths.size(); exact=true; }
-            else if (!exact && samePath(item,path)) result.current=result.paths.size();
-            result.paths.push_back(std::move(item));
-        };
         {
             sql::Connection db(database(),false);
             db.check(sqlite3_create_collation(db.handle,"windows_path",SQLITE_UTF16,nullptr,
@@ -78,10 +80,16 @@ namespace album
                 query+=orderBy(sort);
                 sql::Statement entries(db,query.c_str());
                 entries.bind(1,root.id); entries.bind(2,gen); entries.bind(3,album);
-                while (entries.next()) append(root.path/entries.wide(0));
-                return result;
+                std::vector<fs::path> paths;
+                while (entries.next()) paths.push_back(root.path/entries.wide(0));
+                return locateCurrent(std::move(paths),path);
             }
         }
+        return folderPlaylist(path,sort);
+    }
+
+    Playlist folderPlaylist(fs::path const& path,Sort sort)
+    {
         auto siblings=listSource(path.parent_path());
         std::erase_if(siblings,[](auto const& e){ return e.directory || !supportedExtension(e.name); });
         if (sort==Sort::NameDesc) std::reverse(siblings.begin(),siblings.end());
@@ -89,9 +97,9 @@ namespace album
             std::stable_sort(siblings.begin(),siblings.end(),[sort](auto const& a,auto const& b) {
                 return sort==Sort::DateAsc ? a.modified<b.modified : a.modified>b.modified;
             });
-        for (auto const& entry:siblings) append(path.parent_path()/entry.name);
-        if (result.paths.empty() || !samePath(result.paths[result.current],path))
-            throw winrt::hresult_error(E_FAIL,L"目前圖片已移動，請重新選圖。");
-        return result;
+        std::vector<fs::path> paths;
+        paths.reserve(siblings.size());
+        for (auto const& entry:siblings) paths.push_back(path.parent_path()/entry.name);
+        return locateCurrent(std::move(paths),path);
     }
 }

@@ -72,14 +72,23 @@ namespace winrt::HandsFreeAlbum::implementation
                 StartPlayback(duration);
                 co_await until([this]{return !m_playEvents.empty();});
                 apartment_context ui;
-                auto end=Clock::now()+std::chrono::milliseconds(duration)*21+45s;
-                while (m_player.active() && Clock::now()<end) { co_await resume_after(100ms); co_await ui; }
-                expect(!m_player.active() && m_path.filename()==L"P001.jpg","playback did not finish on the last image");
-                expect(m_playEvents.size()==42 && m_playEvents.back().event=="end","expected twenty advances and a final stop");
                 report<<"duration_ms,event,file,ms,session,request\n"<<std::fixed<<std::setprecision(3);
-                for (auto const& e:m_playEvents)
-                    report<<duration<<','<<e.event<<','<<to_string(e.path.filename().native())<<','
-                          <<std::chrono::duration<double,std::milli>(e.time-m_playEvents.front().time).count()<<",1,"<<e.request<<"\n";
+                size_t written=0;
+                auto record=[&] {
+                    if (written==m_playEvents.size()) return;
+                    while (written<m_playEvents.size()) {
+                        auto const& e=m_playEvents[written++];
+                        report<<duration<<','<<e.event<<','<<to_string(e.path.filename().native())<<','
+                              <<std::chrono::duration<double,std::milli>(e.time-m_playEvents.front().time).count()<<",1,"<<e.request<<"\n";
+                    }
+                    report.flush();
+                };
+                auto end=Clock::now()+std::chrono::milliseconds(duration)*21+45s;
+                while (!m_player.holding() && Clock::now()<end) { record(); co_await resume_after(100ms); co_await ui; }
+                record();
+                expect(m_player.active() && m_player.holding() && m_path.filename()==L"P001.jpg","playback did not hold the last image");
+                expect(m_playEvents.size()==42 && m_playEvents.back().event=="held","expected twenty advances and a final hold");
+                StopPlayback();
                 report.close(); Close(); co_return;
             }
             auto startupDirs=album::SourceCounters::directories.load(), startupFiles=album::SourceCounters::originals.load();
@@ -116,13 +125,19 @@ namespace winrt::HandsFreeAlbum::implementation
             auto listDirs=album::SourceCounters::directories.load(),listFiles=album::SourceCounters::originals.load();
             auto page1=m_page.entries;
             expect(m_page.next.has_value(),"second image page absent");
-            m_pages.push_back(m_page.next); Browse(); co_await until([this]{return Tiles().IsEnabled();});
+            ViewerButton().Focus(FocusState::Programmatic);
+            postTestKey(VK_RIGHT);
+            co_await until([this]{return m_pages.size()==2 && Tiles().IsEnabled();});
+            auto firstOnSecond=m_page.entries.front().relative;
             std::set<std::filesystem::path> paths;
             for(auto const& r:page1) paths.insert(r.relative);
             for(auto const& r:m_page.entries) paths.insert(r.relative);
             expect(paths.size()==100,"missing or repeated image in keyset pages");
             auto locate=[&]{return std::find_if(m_page.entries.begin(),m_page.entries.end(),[](auto const& r){return r.name==L"P050.jpg";});};
-            if(locate()==m_page.entries.end()) {m_pages.pop_back(); Browse(); co_await until([this]{return Tiles().IsEnabled();});}
+            if(locate()==m_page.entries.end()) {
+                postTestKey(VK_LEFT);
+                co_await until([this]{return m_pages.size()==1 && Tiles().IsEnabled();});
+            }
             auto it=locate();
             expect(it!=m_page.entries.end(),"P050 absent");
             auto path=root.path/it->relative;
@@ -133,6 +148,27 @@ namespace winrt::HandsFreeAlbum::implementation
             co_await until([&]{return m_path==path && PhotoImage().Source();}); co_await drawn();
             double photo=ms(start);
             auto photoDirs=album::SourceCounters::directories.load(),photoFiles=album::SourceCounters::originals.load();
+            if (round==1)
+            {
+                ShowLibrary(true);
+                co_await until([this]{return Tiles().IsEnabled();});
+                ViewerButton().Focus(FocusState::Programmatic);
+                if (m_pages.size()==1) {
+                    postTestKey(VK_RIGHT);
+                    co_await until([this]{return m_pages.size()==2 && Tiles().IsEnabled();});
+                }
+                ShowLibrary(false); OpenPhoto(root.path/firstOnSecond,root.id);
+                co_await until([&]{return !m_loading && m_path==root.path/firstOnSecond;});
+                postTestKey(VK_LEFT);
+                co_await until([&]{return m_path==root.path/page1.back().relative;});
+                postTestKey(VK_RIGHT);
+                co_await until([&]{return m_path==root.path/firstOnSecond;});
+                postTestKey(VK_ESCAPE);
+                co_await until([this]{return m_inLibrary && Tiles().IsEnabled();});
+                expect(m_path.empty() && m_pages.size()==2 && m_page.entries.front().relative==firstOnSecond,"Esc lost the original album page");
+                postTestKey(VK_LEFT);
+                co_await until([this]{return m_pages.size()==1 && Tiles().IsEnabled();});
+            }
             report<<"round,covers_ms,list_ms,photo_ms,start_dirs,start_files,covers_dirs,covers_files,list_dirs,list_files,photo_dirs,photo_files\n"
                   <<round<<','<<std::fixed<<std::setprecision(3)<<covers<<','<<list<<','<<photo<<','<<startupDirs<<','<<startupFiles
                   <<','<<coverDirs<<','<<coverFiles<<','<<listDirs<<','<<listFiles<<','<<photoDirs<<','<<photoFiles<<"\n";

@@ -48,7 +48,7 @@ foreach ($duration in $DurationMs) {
     $delays=for ($i=0; $i -lt 21; $i++) {
         $shown=$events[2*$i]
         $due=$events[2*$i+1]
-        $expectedEvent=if ($i -eq 20) { 'end' } else { 'expired' }
+        $expectedEvent=if ($i -eq 20) { 'held' } else { 'expired' }
         if ($shown.event -ne 'shown' -or $shown.file -ne ('P{0:D3}.jpg' -f (21-$i)) -or
             $due.file -ne $shown.file -or $due.event -ne $expectedEvent) { throw 'Incorrect playback sequence' }
         $startMs=[decimal]::Parse($shown.ms,[cultureinfo]::InvariantCulture)

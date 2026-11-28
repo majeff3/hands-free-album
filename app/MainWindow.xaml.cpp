@@ -17,6 +17,7 @@ namespace winrt::HandsFreeAlbum::implementation
         InitializeComponent();
         SetupLibrary();
         SetupPlayback();
+        SetupShortcuts();
         // At 100% scaling this leaves an 800 x 600 DIP image area below the toolbar.
         AppWindow().ResizeClient({800, 652});
         OpenButton().Click([this](auto&&, auto&&) { SelectFile(); });
@@ -51,8 +52,7 @@ namespace winrt::HandsFreeAlbum::implementation
     fire_and_forget MainWindow::SelectFile()
     {
         auto lifetime = get_strong();
-        if (m_selecting || m_closed) co_return;
-        if (m_player.active() || m_preparing) StopPlayback();
+        if (m_selecting || m_closed || m_player.active() || m_preparing) co_return;
         m_selecting = true;
         try
         {
@@ -75,7 +75,15 @@ namespace winrt::HandsFreeAlbum::implementation
         return {std::max(1.0, size.width * scale), std::max(1.0, size.height * scale)};
     }
 
-    fire_and_forget MainWindow::OpenPhoto(std::filesystem::path path,album::Playback::Token playbackToken,std::string rootId)
+    void MainWindow::OpenPhoto(std::filesystem::path path,std::string rootId)
+    {
+        if (m_closed || m_player.active() || m_preparing) return;
+        ResetPhotoNavigation();
+        m_albumViewer=!rootId.empty();
+        LoadPhoto(std::move(path),0,std::move(rootId));
+    }
+
+    fire_and_forget MainWindow::LoadPhoto(std::filesystem::path path,album::Playback::Token playbackToken,std::string rootId)
     {
         auto lifetime = get_strong();
         apartment_context ui;
@@ -120,6 +128,7 @@ namespace winrt::HandsFreeAlbum::implementation
                 if (!m_view.commit(ticket, decoded.original)) co_return;
                 m_path = std::move(path);
                 if (!playbackToken) m_photoRoot=std::move(rootId);
+                m_wheelRemainder=0;
                 m_decoded = {double(decoded.bitmap.PixelWidth()), double(decoded.bitmap.PixelHeight())};
                 PhotoImage().Source(source);
                 FileLabel().Text(m_path.filename().native());
@@ -129,6 +138,8 @@ namespace winrt::HandsFreeAlbum::implementation
                 m_loading = false;
                 LayoutPhoto(true);
                 if (playbackToken)
+                {
+                    m_player.displayed(playbackToken);
                     m_render=Media::CompositionTarget::Rendering([weak=get_weak(),playbackToken](auto&&,auto&&) {
                         if (auto self=weak.get(); self && self->m_player.accepts(playbackToken))
                         {
@@ -136,6 +147,8 @@ namespace winrt::HandsFreeAlbum::implementation
                             self->PlaybackShown(playbackToken);
                         }
                     });
+                }
+                else Scroller().Focus(FocusState::Programmatic);
                 co_return;
             }
         }
@@ -146,6 +159,7 @@ namespace winrt::HandsFreeAlbum::implementation
             if (playbackToken) PlaybackFailed(playbackToken,error);
             else
             {
+                if (!m_path.empty()) m_albumViewer=!m_photoRoot.empty();
                 UpdatePlayControls();
                 if (!m_path.empty()) m_detailTimer.Start();
                 ShowError(L"無法開啟 " + hstring(path.filename().native()), error);
@@ -155,7 +169,7 @@ namespace winrt::HandsFreeAlbum::implementation
 
     void MainWindow::UpdateZoom(int direction)
     {
-        if (m_path.empty() || m_player.active() || m_preparing) return;
+        if (m_path.empty() || m_inLibrary) return;
         if (direction) m_view.step(direction);
         else m_view.reset();
         LayoutPhoto(direction == 0);
@@ -180,18 +194,17 @@ namespace winrt::HandsFreeAlbum::implementation
         scroll.ChangeView(std::clamp(cx * size.width - scroll.ViewportWidth() / 2, 0.0, scroll.ScrollableWidth()),
                           std::clamp(cy * size.height - scroll.ViewportHeight() / 2, 0.0, scroll.ScrollableHeight()), nullptr, true);
         ZoomLabel().Text(to_hstring(m_view.percent()) + L"%");
-        bool zoom=!m_player.active() && !m_preparing;
-        MinusButton().IsEnabled(zoom && m_view.percent() > album::ViewerState::levels.front());
-        PlusButton().IsEnabled(zoom && m_view.percent() < album::ViewerState::levels.back());
-        FitButton().IsEnabled(zoom);
+        MinusButton().IsEnabled(m_view.percent() > album::ViewerState::levels.front());
+        PlusButton().IsEnabled(m_view.percent() < album::ViewerState::levels.back());
+        FitButton().IsEnabled(true);
         UpdatePlayControls();
-        if (!m_loading && zoom) m_detailTimer.Start();
+        if (!m_loading) m_detailTimer.Start();
     }
 
     fire_and_forget MainWindow::Refine()
     {
         auto lifetime = get_strong();
-        if (m_path.empty() || m_loading || m_closed || m_player.active() || m_preparing) co_return;
+        if (m_path.empty() || m_loading || m_closed || m_inLibrary) co_return;
         auto target = TargetPixels(m_view.percent() / 100.0);
         auto original = m_view.original();
         auto scale = album::decodeScale(original,target);

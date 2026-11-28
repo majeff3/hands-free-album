@@ -120,6 +120,9 @@ int wmain(int argc, wchar_t** argv)
         auto accepted = state.commit(latest,lastFile.original);
         require(accepted && !state.commit(old,older.get()),"late completion");
         require(state.original().width==800 && state.percent()==100,"last selection");
+        old=state.begin(); state.clear();
+        require(!state.current(old) && state.original().width==0 && state.percent()==100,"closed photo survived Esc");
+        require(state.commit(state.begin(),{50,40}),"could not open another photo after Esc");
         old=state.begin(); state.close();
         require(!state.commit(old,wide.original),"closed completion");
         std::stop_source canceled;

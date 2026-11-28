@@ -23,6 +23,7 @@ namespace album
         std::uint64_t begin() { return ++m_request; }
         bool current(std::uint64_t request) const { return !m_closed && request == m_request; }
         void close() { m_closed = true; ++m_request; }
+        void clear() { begin(); m_original={}; reset(); }
         bool commit(std::uint64_t request, Size original)
         {
             if (!current(request) || original.width <= 0 || original.height <= 0) return false;

@@ -1,0 +1,35 @@
+Fixture: D:\AI_workspace\hands-free-album\build\qa\HFA-fixture-tysds7o_
+PASS T1-01 four image extensions through the production decoder
+  expected error 0x88982f50 (corrupt file accepted)
+  expected error 0x80070002 (missing file accepted)
+  expected error 0x80070005 (access denied file accepted)
+  expected error 0x80070057 (GIF with JPEG name accepted)
+  expected error 0x80070057 (unsupported file accepted)
+PASS T1-02 corrupt, removed, denied, unsupported extension and disguised GIF preserve 150%
+PASS T1-03 EXIF pixels, alpha, fit and resize
+PASS T1-04 zoom levels, endpoints and reset
+  expected error 0x800704c7 (canceled read accepted)
+PASS T1-05 Large requested, BMP committed, late Large ignored, close invalidated pending request
+PASS T2-01 two persisted roots, stable identity
+PASS T2-02 original tree, empty root and deep names; A=5/9 B=1/1
+PASS T2-03 independent overlapping roots and album lookup
+PASS T2-04 default descending natural rank and cache-only cover
+PASS T2-06 rename/add/remove, cover replacement and empty album pruning
+PASS T2-07 staged abort, offline root and cancellation preserve previous generation
+PASS T2-08 stale writer discarded after remove/re-add
+PASS review: hot reopen during an active write and renamed root during publish
+PASS T2-07/08 crashed child, scratch cleanup, injected SQLITE_FULL, NTFS denied enumeration, first scan retry and junction
+PASS T2-09 corrupt database reconstructed from saved roots
+  SEARCH n USING INDEX node_name (root_id=? AND gen=? AND parent_id=? AND name_rank<?)
+  SEARCH n USING INDEX image_name (root_id=? AND gen=? AND album_id=? AND name_rank<?)
+  SEARCH n USING INDEX node_name (root_id=? AND gen=? AND parent_id=? AND name_rank>?)
+  SEARCH n USING INDEX image_name (root_id=? AND gen=? AND album_id=? AND name_rank>?)
+  SEARCH n USING INDEX node_date_asc (root_id=? AND gen=? AND parent_id=? AND (mtime_utc,name_rank)>(?,?))
+  SEARCH n USING INDEX image_date_asc (root_id=? AND gen=? AND album_id=? AND (mtime_utc,name_rank)>(?,?))
+  SEARCH n USING INDEX node_date_desc (root_id=? AND gen=? AND parent_id=? AND mtime_utc<?)
+  SEARCH n USING INDEX image_date_desc (root_id=? AND gen=? AND album_id=? AND mtime_utc<?)
+PASS T3-01/09 all four folder orders, image orders, covers and paginated index plans; v1 rollback then v2 without source reads
+PASS T3-02 direct file, overlap, offline snapshot, not-yet-indexed sibling, refreshed snapshot
+PASS T3-04/05 all eight left/right targets and old deadlines
+PASS T3-03/06 500, 2500 and 30000 ms, first/last keys, single and final hold
+PASS T3-08 delayed loads, fast opposite keys, missing successors, stale callbacks

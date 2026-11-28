@@ -34,7 +34,14 @@ namespace album
     {
         std::vector<fs::path> paths;
         size_t current{};
+        bool move(int direction)
+        {
+            if (direction<0 && current>0) { --current; return true; }
+            if (direction>0 && current+1<paths.size()) { ++current; return true; }
+            return false;
+        }
     };
+    Playlist folderPlaylist(fs::path const& photo,Sort sort);
     bool samePath(fs::path const& a,fs::path const& b);
     enum class Kind { Group, Album, Image };
 

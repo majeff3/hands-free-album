@@ -67,7 +67,7 @@ namespace
                 require(!p.expired(first,at(2000)) && !p.expired(token,at(keyTime+1999)),"old or early deadline fired");
                 require(p.expired(token,at(keyTime+2000)),"missed reset deadline");
                 size_t next=list.current+direction+1;
-                require(next==list.paths.size()?!p.active():p.target()==list.paths[next],"wrong target after key dwell");
+                require(next==list.paths.size()?p.active() && p.holding():p.target()==list.paths[next],"wrong target after key dwell");
             }
         }
         std::cout<<"PASS T3-04/05 all eight left/right targets and old deadlines\n";
@@ -80,11 +80,16 @@ namespace
             list.current=i; auto old=p.start(list,500); tickShown(p,0);
             p.move(i==0?-1:1); auto boundary=p.token(); tickShown(p,400);
             require(p.target()==list.paths[i] && !p.expired(old,at(500)) && !p.expired(boundary,at(899)) && p.expired(boundary,at(900)),"boundary reset");
-            require(i==0?p.target()==image(2):!p.active(),"boundary end");
+            require(i==0?p.target()==image(2):p.active() && p.holding() && !p.deadline(),"boundary end");
         }
         auto single=p.start({{image(3)},0},500); tickShown(p,0);
-        require(p.expired(single,at(500)) && !p.active() && !p.expired(single,at(1500)),"single image stop");
-        std::cout<<"PASS T3-03/06 500, 2500 and 30000 ms, first/last keys, single and final stop\n";
+        require(p.expired(single,at(500)) && p.active() && p.holding() && !p.expired(single,at(1500)),"single image hold");
+        require(!p.shown(p.token(),at(1700)) && !p.deadline(),"held image restarted without an arrow");
+        p.move(1); tickShown(p,2000);
+        require(!p.holding() && p.deadline()==at(2500),"boundary key did not resume a full dwell");
+        p.stop();
+        require(!p.active() && !p.holding() && !p.deadline(),"explicit exit did not clear held playback");
+        std::cout<<"PASS T3-03/06 500, 2500 and 30000 ms, first/last keys, single and final hold\n";
         list.current=0;
         auto first=p.start(list,2000); tickShown(p,0); p.move(1); auto slow=p.token();
         require(!p.expired(first,at(2000)) && !p.deadline(),"load inherited a deadline");
@@ -94,7 +99,7 @@ namespace
         p.start(list,2000); p.move(1); slow=p.token(); p.move(-1); p.shown(slow,at(200));
         require(p.target()==image(3) && !p.deadline(),"stale load accepted");
         p.move(1); p.failed(p.token()); require(p.target()==image(1),"missing image not skipped");
-        p.failed(p.token()); require(!p.active(),"all missing must stop");
+        p.failed(p.token()); require(p.active() && p.holding() && !p.deadline() && p.target()==image(3),"all missing must retain displayed image");
         p.start(list,500); p.move(1); slow=p.token(); p.stop(); p.shown(slow,at(100));
         require(!p.deadline() && !p.expired(slow,at(700)),"stopped callback accepted");
         std::cout<<"PASS T3-08 delayed loads, fast opposite keys, missing successors, stale callbacks\n";

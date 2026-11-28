@@ -49,8 +49,8 @@ namespace winrt::HandsFreeAlbum::implementation
             if (m_folder.empty()) Navigate(std::nullopt);
             else Navigate(m_root,m_folder.parent_path());
         });
-        NextPage().Click([this](auto&&,auto&&){ if (m_page.next) { m_pages.push_back(m_page.next); Browse(); } });
-        PrevPage().Click([this](auto&&,auto&&){ if (m_pages.size()>1) { m_pages.pop_back(); Browse(); } });
+        NextPage().Click([this](auto&&,auto&&){ TurnLibraryPage(1); });
+        PrevPage().Click([this](auto&&,auto&&){ TurnLibraryPage(-1); });
         Tiles().ItemClick([this](auto&&,ItemClickEventArgs const& args){
             auto item = args.ClickedItem().as<FrameworkElement>();
             auto index = unbox_value<uint32_t>(item.Tag());
@@ -62,7 +62,7 @@ namespace winrt::HandsFreeAlbum::implementation
             {
                 auto const& entry=m_page.entries[index];
                 auto path=entry.relative;
-                if (entry.kind==album::Kind::Image) { auto absolute=m_root->path/path; ShowLibrary(false); OpenPhoto(absolute,0,m_root->id); }
+                if (entry.kind==album::Kind::Image) { auto absolute=m_root->path/path; ShowLibrary(false); OpenPhoto(absolute,m_root->id); }
                 else Navigate(m_root,path);
             }
         });
@@ -106,7 +106,6 @@ namespace winrt::HandsFreeAlbum::implementation
         m_catalogReady=true;
         SortBox().IsEnabled(upgradeWarning.empty());
         UpdatePlayControls();
-        LibraryButton().IsEnabled(true);
         if (!m_settings.roots.empty() && m_path.empty() && !m_loading && !m_selecting) ShowLibrary(true);
         for (auto& root:pending) Scan(root);
         if (!upgradeWarning.empty()) ShowError(L"索引升級未完成，可用名稱降序瀏覽。重開後會重試。",upgradeWarning);
@@ -117,11 +116,12 @@ namespace winrt::HandsFreeAlbum::implementation
 
     void MainWindow::ShowLibrary(bool visible)
     {
+        if (visible && (m_player.active() || m_preparing)) return;
         ++m_navigation;
         m_inLibrary=visible;
         if (visible)
         {
-            if (m_player.active() || m_preparing) StopPlayback();
+            ResetPhotoNavigation();
             m_view.begin(); m_openStop.request_stop(); m_detailStop.request_stop(); ++m_qualityTicket;
             m_detailTimer.Stop(); m_loading=false;
         }
