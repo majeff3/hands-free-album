@@ -48,7 +48,9 @@ PRAGMA user_version=1;
         {
             Statement ver(db,"PRAGMA user_version");
             ver.next();
-            return ver.number(0);
+            auto current=ver.number(0);
+            if (current>2) throw hresult_error(E_FAIL,L"索引版本較新，請更新應用程式。");
+            return current;
         }
 
         void addCovers(Connection const& db,std::string const* root = nullptr,Id gen = 0)
@@ -70,31 +72,37 @@ PRAGMA user_version=1;
         void prepareDatabase(fs::path const& path,int wanted,std::function<void()> const& beforeCommit)
         {
             Connection db(path,true);
-            db.exec("PRAGMA journal_mode=WAL");
-            std::optional<FileLock> upgradeLock;
-            if (version(db)==1 && wanted==2) upgradeLock.emplace(path.parent_path()/L"scan.lock");
-            Transaction tx(db,true);
             auto current=version(db);
-            if (current>2) throw hresult_error(E_FAIL,L"索引版本較新，請更新應用程式。");
-            if (current==0) db.exec(schema);
-            if (current<2 && wanted==2)
+            std::optional<FileLock> upgradeLock;
+            std::optional<Transaction> migration;
+            if (current<wanted)
             {
-                db.exec("CREATE INDEX node_date_asc ON Node(root_id,gen,parent_id,mtime_utc ASC,name_rank ASC);"
-                        "CREATE INDEX node_date_desc ON Node(root_id,gen,parent_id,mtime_utc DESC,name_rank ASC);"
-                        "CREATE INDEX image_date_asc ON ImageEntry(root_id,gen,album_id,mtime_utc ASC,name_rank ASC);"
-                        "CREATE INDEX image_date_desc ON ImageEntry(root_id,gen,album_id,mtime_utc DESC,name_rank ASC);");
-                addCovers(db);
-                if (beforeCommit) beforeCommit();
-                db.exec("PRAGMA user_version=2");
+                if (current==1) upgradeLock.emplace(path.parent_path()/L"scan.lock");
+                db.exec("PRAGMA journal_mode=WAL");
+                migration.emplace(db,true);
+                current=version(db);
+                if (current==0) db.exec(schema);
+                if (current<2 && wanted==2)
+                {
+                    db.exec("CREATE INDEX node_date_asc ON Node(root_id,gen,parent_id,mtime_utc ASC,name_rank ASC);"
+                            "CREATE INDEX node_date_desc ON Node(root_id,gen,parent_id,mtime_utc DESC,name_rank ASC);"
+                            "CREATE INDEX image_date_asc ON ImageEntry(root_id,gen,album_id,mtime_utc ASC,name_rank ASC);"
+                            "CREATE INDEX image_date_desc ON ImageEntry(root_id,gen,album_id,mtime_utc DESC,name_rank ASC);");
+                    addCovers(db);
+                    if (beforeCommit) beforeCommit();
+                    db.exec("PRAGMA user_version=2");
+                }
             }
             Statement probe(db,"SELECT active_gen FROM RootState LIMIT 1");
             probe.next();
-            tx.commit();
+            if (migration) migration->commit();
         }
 
-        void requireRegistered(Settings const& settings, std::string const& id)
+        void requireRegistered(Settings const& settings, Root const& expected)
         {
-            if (std::none_of(settings.roots.begin(),settings.roots.end(),[&](auto const& root){return root.id==id;}))
+            if (std::none_of(settings.roots.begin(),settings.roots.end(),[&](auto const& root){
+                return root.id==expected.id && root.path==expected.path;
+            }))
                 throw hresult_canceled();
         }
         void checkStop(std::stop_token stop) { if (stop.stop_requested()) throw hresult_canceled(); }
@@ -222,7 +230,7 @@ PRAGMA user_version=1;
             Id gen;
             {
                 FileLock settingsLock(data/L"settings.lock");
-                requireRegistered(readSettings(data),root.id);
+                requireRegistered(readSettings(data),root);
                 Transaction tx(db,true);
                 Statement reg(db,"INSERT OR IGNORE INTO RootState(root_id) VALUES(?)");
                 reg.bind(1,root.id); reg.run();
@@ -237,7 +245,7 @@ PRAGMA user_version=1;
                 Scanner(db,root,gen,stop).scan();
                 if (beforePublish) beforePublish();
                 FileLock settingsLock(data/L"settings.lock");
-                requireRegistered(readSettings(data),root.id);
+                requireRegistered(readSettings(data),root);
                 checkStop(stop);
                 Transaction tx(db,true);
                 Statement invalid(db,R"sql(SELECT 1 FROM Node n WHERE n.root_id=? AND n.gen=? AND n.kind=1 AND
@@ -323,12 +331,23 @@ PRAGMA user_version=1;
         auto fresh=identifyRoot(path);
         FileLock lock(m_data/L"settings.lock");
         auto entries=readSettings(m_data);
-        for (auto const& root : entries.roots)
+        for (auto& root : entries.roots)
         {
             bool same = !fresh.fileId.empty() && !root.fileId.empty()
                 ? fresh.fileId==root.fileId
                 : CompareStringOrdinal(root.path.c_str(),-1,fresh.path.c_str(),-1,TRUE)==CSTR_EQUAL;
-            if (same) return root;
+            if (!same) continue;
+            std::error_code error;
+            bool moved=root.path!=fresh.path && (samePath(root.path,fresh.path) || !fs::equivalent(root.path,fresh.path,error));
+            bool foundId=root.fileId.empty() && !fresh.fileId.empty();
+            if (moved)
+            {
+                root.path=fresh.path;
+                root.name=fresh.name;
+            }
+            if (foundId) root.fileId=fresh.fileId;
+            if (moved || foundId) saveSettings(m_data,entries);
+            return root;
         }
         entries.roots.push_back(fresh);
         saveSettings(m_data,entries);

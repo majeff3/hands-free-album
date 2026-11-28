@@ -116,6 +116,18 @@ void playbackTests(fs::path const& fixture)
     catch(std::runtime_error const& e) {rolledBack=std::string(e.what())=="injected migration failure";}
     require(rolledBack && scalar(lib.database(),"PRAGMA user_version")==1 && scalar(lib.database(),"SELECT count(*) FROM Cover")==6,"v1 rollback");
     require(lib.page(a.id,L"行程\\卷3").entries.front().name==L"P10.jpg","rollback lost v1 hot read");
+    {
+        sql::Connection damaged(lib.database(),true);
+        damaged.exec("ALTER TABLE RootState RENAME COLUMN active_gen TO damaged_gen");
+    }
+    bool probeFailed=false;
+    try { lib.initialize(); } catch (sql::Error const& error) { probeFailed=error.code==SQLITE_ERROR; }
+    require(probeFailed && scalar(lib.database(),"PRAGMA user_version")==1 &&
+            scalar(lib.database(),"SELECT count(*) FROM Cover")==6,"failed root-state probe committed migration");
+    {
+        sql::Connection repaired(lib.database(),true);
+        repaired.exec("ALTER TABLE RootState RENAME COLUMN damaged_gen TO active_gen");
+    }
     lib.initialize();
     require(scalar(lib.database(),"PRAGMA user_version")==2 && scalar(lib.database(),"SELECT count(*) FROM Cover")==24,"v2 backfill");
     fs::path relative=L"行程\\卷3"; auto folder=a.path/relative;
@@ -136,6 +148,11 @@ void playbackTests(fs::path const& fixture)
     require(foldersBefore==SourceCounters::directories && filesBefore==SourceCounters::originals,"indexed sorting or upgrade read source images");
     lib.setSort(Sort::DateAsc);
     for (int ms=500;ms<=30000;ms+=500) { lib.setDuration(ms); require(lib.settings().durationMs==ms,"duration persistence"); }
+    std::stop_source superseded;
+    superseded.request_stop();
+    bool discarded=false;
+    try { lib.setDuration(500,superseded.get_token()); } catch (winrt::hresult_canceled const&) { discarded=true; }
+    require(discarded && lib.settings().durationMs==30000,"superseded duration overwrote the confirmed value");
     auto reopened=Catalog(data).initialize();
     require(reopened.sort==Sort::DateAsc && reopened.durationMs==30000 && reopened.roots[0].id==a.id && reopened.roots[1].id==b.id,"reopened preferences");
     std::cout<<"PASS T3-01/09 all four folder orders, image orders, covers and paginated index plans; v1 rollback then v2 without source reads\n";

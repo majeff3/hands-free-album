@@ -28,6 +28,8 @@ T3-08 的慢圖案例使用 2 秒時長。從 P3 名稱降序起播，1900 ms �
 
 ## 在 Windows 重現
 
+T3-03 的桌面回歸另會持有設定檔鎖，依序確認 1 秒、停止、再確認 2.5 秒。釋放鎖後確認第二次播放已開始，視窗偏好與磁碟設定都是 2.5 秒。T3-09 另在 v1 副本將根狀態欄位改名，核對升級檢查失敗後版本號與封面數仍為原值，還原欄位後可重試成功。
+
 1. 依序執行 `scripts/Build.ps1`、`scripts/Build.ps1 -DesktopTests` 與 `scripts/Test.ps1`。後者印出本次小型資料路徑。原生測試以嵌入的 SQLite 驗證交易回滾、兩頁以上的順序及八個查詢計畫，並以可控制的單調時鐘交付過期回呼。
 2. 以 `scripts/Test-Playback.ps1 -Fixture <小型資料路徑> -Data <獨立設定目錄> -OutputDirectory <新目錄>` 測試 WinUI。測試將左右鍵訊息送到本程序具有焦點的視窗，記錄每次按鍵、顯示、到期或停止的時間與請求序號。中斷與失檔案例使用刻意延後的解碼，以及輸出目錄內的圖片副本。報告也保存四組清單與封面、調整內容區時的原始畫面。執行 `python tests/recording.py <輸出目錄> <錄影.webp>` 可按原始時間戳組合錄影。
 3. 用 `python tests/fixtures.py --perf --parent build/qa` 建立大型資料集，再用 `NativeTests.exe --build-v1-perf <空的 v1 資料目錄> <F-PERF 路徑>` 建庫。關閉所有使用該庫的程序後複製整個 v1 資料目錄，用副本執行升級與後續量測。

@@ -8,6 +8,14 @@ namespace album
     namespace
     {
         bool digit(wchar_t c) { return c >= L'0' && c <= L'9'; }
+        constexpr bool redirectsName(DWORD attributes,DWORD tag)
+        {
+            return (attributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(tag);
+        }
+        static_assert(redirectsName(FILE_ATTRIBUTE_REPARSE_POINT,IO_REPARSE_TAG_MOUNT_POINT));
+        static_assert(redirectsName(FILE_ATTRIBUTE_REPARSE_POINT,IO_REPARSE_TAG_SYMLINK));
+        static_assert(!redirectsName(FILE_ATTRIBUTE_REPARSE_POINT,IO_REPARSE_TAG_CLOUD));
+        static_assert(!redirectsName(FILE_ATTRIBUTE_REPARSE_POINT,IO_REPARSE_TAG_WOF));
         Id fileTime(FILETIME t) { return (Id(t.dwHighDateTime)<<32) | t.dwLowDateTime; }
         int ordinal(std::wstring_view a, std::wstring_view b, bool ignoreCase)
         {
@@ -66,7 +74,7 @@ namespace album
         do
         {
             std::wstring name(f.cFileName);
-            if (name == L"." || name == L".." || (f.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+            if (name == L"." || name == L".." || redirectsName(f.dwFileAttributes,f.dwReserved0)) continue;
             entries.push_back({std::move(name),bool(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY),
                                fileTime(f.ftLastWriteTime),(Id(f.nFileSizeHigh)<<32) | f.nFileSizeLow});
         } while (FindNextFileW(search,&f));

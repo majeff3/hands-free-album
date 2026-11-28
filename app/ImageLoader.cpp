@@ -48,6 +48,14 @@ namespace album
         return ext == L".jpg" || ext == L".jpeg" || ext == L".png" || ext == L".bmp";
     }
 
+    double decodeScale(Size original, Size targetPixels)
+    {
+        // Keep the BGRA surface within the decoder's 128 MiB budget.
+        return std::min({1.0, std::max(1.0, targetPixels.width) / original.width,
+                              std::max(1.0, targetPixels.height) / original.height,
+                              std::sqrt((32.0 * 1024 * 1024) / (original.width * original.height))});
+    }
+
     DecodedPhoto decodePhoto(std::filesystem::path const& path, Size targetPixels, std::stop_token stop)
     {
         if (!supportedExtension(path)) throw hresult_invalid_argument(L"僅支援 JPEG、PNG 與 BMP 圖片。");
@@ -62,10 +70,7 @@ namespace album
 
         Size original{double(decoder.OrientedPixelWidth()), double(decoder.OrientedPixelHeight())};
         if (original.width <= 0 || original.height <= 0) throw hresult_invalid_argument(L"無效的圖片尺寸。");
-        double scale = std::min({1.0, std::max(1.0, targetPixels.width) / original.width,
-                                     std::max(1.0, targetPixels.height) / original.height});
-        // Keep a decoded BGRA surface within 128 MiB even on very large or high-DPI displays.
-        scale = std::min(scale, std::sqrt((32.0 * 1024 * 1024) / (original.width * original.height)));
+        auto scale = decodeScale(original,targetPixels);
         BitmapTransform transform;
         transform.ScaledWidth(std::max(1u, static_cast<unsigned>(std::lround(decoder.PixelWidth() * scale))));
         transform.ScaledHeight(std::max(1u, static_cast<unsigned>(std::lround(decoder.PixelHeight() * scale))));

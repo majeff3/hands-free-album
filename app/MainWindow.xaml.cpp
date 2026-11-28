@@ -31,7 +31,7 @@ namespace winrt::HandsFreeAlbum::implementation
         Closed([this](auto&&, auto&&) {
             m_closed = true;
             StopPlayback();
-            for (auto& job : m_scans) job.second.request_stop();
+            for (auto& job : m_scans) job.second.cancel.request_stop();
             ++m_navigation;
             m_view.close();
             m_detailTimer.Stop();
@@ -88,6 +88,7 @@ namespace winrt::HandsFreeAlbum::implementation
         ++m_qualityTicket;
         m_detailTimer.Stop();
         m_loading = true;
+        UpdatePlayControls();
         auto target = TargetPixels(1);
         bool cached=playbackToken && m_preloadedSource && path==m_preloadedPath;
         auto cachedTime=m_preloadedTime;
@@ -143,7 +144,12 @@ namespace winrt::HandsFreeAlbum::implementation
         {
             m_loading = false;
             if (playbackToken) PlaybackFailed(playbackToken,error);
-            else ShowError(L"無法開啟 " + hstring(path.filename().native()), error);
+            else
+            {
+                UpdatePlayControls();
+                if (!m_path.empty()) m_detailTimer.Start();
+                ShowError(L"無法開啟 " + hstring(path.filename().native()), error);
+            }
         }
     }
 
@@ -187,9 +193,10 @@ namespace winrt::HandsFreeAlbum::implementation
         auto lifetime = get_strong();
         if (m_path.empty() || m_loading || m_closed || m_player.active() || m_preparing) co_return;
         auto target = TargetPixels(m_view.percent() / 100.0);
-        auto wanted = album::fit(m_view.original(), target);
-        if (m_decoded.width + 1 >= std::min(m_view.original().width, wanted.width) ||
-            m_decoded.height + 1 >= std::min(m_view.original().height, wanted.height)) co_return;
+        auto original = m_view.original();
+        auto scale = album::decodeScale(original,target);
+        if (m_decoded.width >= std::lround(original.width * scale) &&
+            m_decoded.height >= std::lround(original.height * scale)) co_return;
         auto ticket = ++m_qualityTicket;
         auto path = m_path;
         m_detailStop.request_stop();

@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "MainWindow.xaml.h"
+#include "FileLock.h"
 #include <fstream>
 #include <functional>
 #include <iomanip>
@@ -57,6 +58,27 @@ namespace winrt::HandsFreeAlbum::implementation
         co_await resume_background();
         auto root=m_catalog->add(fixture/L"F-LIB/甲"); m_catalog->rebuild(root);
         auto immutable=m_catalog->settings();
+        // Keep both first scans queued until the registered folder has moved.
+        auto oldPath=output/L"first-scan", newPath=output/L"moved-first-scan";
+        fs::create_directory(oldPath);
+        fs::copy_file(fixture/L"F-VIEW/Alpha.png",oldPath/L"Only.png");
+        auto original=m_catalog->add(oldPath);
+        std::optional<album::FileLock> scanLock;
+        scanLock.emplace(m_catalog->database().parent_path()/L"scan.lock");
+        co_await ui;
+        Scan(original);
+        co_await resume_background();
+        fs::rename(oldPath,newPath);
+        auto relocated=m_catalog->add(newPath);
+        co_await ui;
+        Scan(relocated);
+        scanLock.reset();
+        co_await waitUntil([&,this]{return !m_scans.contains(relocated.id);});
+        co_await resume_background();
+        auto movedPage=m_catalog->page(relocated.id,{});
+        check(original.id==relocated.id && movedPage.album && movedPage.entries.size()==1 &&
+              movedPage.entries.front().name==L"Only.png","first scan did not follow the reselected root");
+        m_catalog->remove(relocated.id);
         auto fitFolder=output/L"fit-input"; fs::create_directory(fitFolder);
         for(auto name:{L"Wide.JPG",L"Portrait.jpeg"}) fs::copy_file(fixture/L"F-VIEW"/name,fitFolder/name);
         fs::create_directory(output/L"frames");
@@ -114,6 +136,35 @@ namespace winrt::HandsFreeAlbum::implementation
             check(PostMessageW(focus,WM_KEYDOWN,key,down) && PostMessageW(focus,WM_KEYUP,key,down | 0xc0000000u),
                   "could not post arrow to the test window");
         };
+        auto panorama=fixture/L"F-VIEW/Panorama.png";
+        co_await open(panorama);
+        auto fitWidth=m_decoded.width;
+        for (int step=0;step<3;++step) UpdateZoom(1);
+        auto twice=std::min(m_view.original().width,album::fit(m_view.original(),TargetPixels(2)).width);
+        check(m_view.percent()==200 && twice>fitWidth+1,"panorama zoom fixture");
+        co_await waitUntil([&,this]{return m_decoded.width+1>=twice;});
+        auto pixels=PhotoImage().Source();
+        OpenPhoto(fixture/L"F-VIEW/missing-review.png");
+        LayoutPhoto(false);
+        check(!PlayButton().IsEnabled(),"play enabled while a new photo is loading");
+        co_await waitUntil([this]{return !m_loading;});
+        check(PlayButton().IsEnabled() && ErrorBar().IsOpen() && m_view.percent()==200 &&
+              m_path==panorama && PhotoImage().Source()==pixels,"failed open disabled playback or replaced the photo");
+
+        // Hold the real settings lock until both starts have been queued.
+        {
+            album::FileLock hold(m_catalog->database().parent_path()/L"settings.lock");
+            StartPlayback(1000);
+            StopPlayback();
+            StartPlayback(2500);
+        }
+        co_await waitUntil([this]{return m_player.deadline().has_value();});
+        StopPlayback();
+        co_await resume_background();
+        auto persisted=m_catalog->settings().durationMs;
+        co_await ui;
+        check(m_settings.durationMs==2500 && persisted==2500,"superseded start replaced the latest duration");
+
         for(int mode=0;mode<4;++mode)
         {
             if (!m_inLibrary) ShowLibrary(true);

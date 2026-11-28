@@ -289,7 +289,7 @@ namespace winrt::HandsFreeAlbum::implementation
             else
             {
                 auto removed=m_root->id;
-                if (m_scans.contains(removed)) m_scans.at(removed).request_stop();
+                if (m_scans.contains(removed)) m_scans.at(removed).cancel.request_stop();
                 co_await resume_background();
                 m_catalog->remove(removed); changed=true;
             }
@@ -303,7 +303,7 @@ namespace winrt::HandsFreeAlbum::implementation
         {
             m_settings.roots=std::move(settings.roots);
             Navigate(selected);
-            if (needsScan) Scan(*selected);
+            if (selected && (needsScan || m_scans.contains(selected->id))) Scan(*selected);
         }
         else Browse();
         if (!error.empty()) ShowError(L"無法更新相冊資料夾",error);
@@ -312,8 +312,14 @@ namespace winrt::HandsFreeAlbum::implementation
     fire_and_forget MainWindow::Scan(album::Root root)
     {
         auto life=get_strong();
-        if (m_scans.contains(root.id)) co_return;
-        auto stop=m_scans[root.id].get_token(); m_scanErrors.erase(root.id);
+        if (auto old=m_scans.find(root.id); old!=m_scans.end())
+        {
+            if (old->second.path==root.path) co_return;
+            old->second.cancel.request_stop();
+        }
+        auto job=m_scans.insert_or_assign(root.id,ScanJob{root.path,{}});
+        auto stop=job.first->second.cancel.get_token();
+        m_scanErrors.erase(root.id);
         if (m_inLibrary && m_root && m_root->id==root.id)
         {
             RefreshButton().IsEnabled(false); LibraryStatus().Text(L"正在建立索引…");
@@ -324,7 +330,9 @@ namespace winrt::HandsFreeAlbum::implementation
         try { m_catalog->rebuild(root,stop); }
         catch (...) { error=errorText(); }
         co_await ui;
-        m_scans.erase(root.id);
+        auto current=m_scans.find(root.id);
+        if (current==m_scans.end() || current->second.cancel.get_token()!=stop) co_return;
+        m_scans.erase(current);
         if (m_closed || stop.stop_requested()) co_return;
         if (!error.empty()) m_scanErrors[root.id]=error;
         if (m_inLibrary && m_root && m_root->id==root.id)

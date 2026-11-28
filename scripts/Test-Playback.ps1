@@ -20,9 +20,9 @@ if ($Fixture) {
     $start.EnvironmentVariables['HFA_UI_RESULT']=$file
     $process=[System.Diagnostics.Process]::Start($start)
     if (!$process.WaitForExit(180000)) { $process.Kill(); throw 'Playback desktop cases timed out.' }
-    if (!(Test-Path -LiteralPath $file)) {throw "No result from desktop cases (exit $($process.ExitCode))."}
-    $result=Get-Content -LiteralPath $file -Raw
-    if (!$result.StartsWith('PASS')) { throw $result }
+    if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $file)) {throw "Desktop cases failed to complete (exit $($process.ExitCode))."}
+    $result=[string](Get-Content -LiteralPath $file -Raw)
+    if ($result.Trim() -cne 'PASS desktop playback cases') { throw "Incomplete desktop cases. $result" }
     Write-Output $result
     return
 }
@@ -39,7 +39,7 @@ foreach ($duration in $DurationMs) {
     $start.EnvironmentVariables['HFA_UI_PLAY_MS']=[string]$duration
     $process=[System.Diagnostics.Process]::Start($start)
     if (!$process.WaitForExit(21*$duration+80000)) { $process.Kill(); throw "Playback timed out at $duration ms" }
-    if (!(Test-Path -LiteralPath $file) -or (Select-String -LiteralPath $file -Pattern '^ERROR')) {
+    if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $file) -or (Select-String -LiteralPath $file -Pattern '^ERROR')) {
         if (Test-Path -LiteralPath $file) { Get-Content -LiteralPath $file }
         throw "Playback did not complete at $duration ms"
     }

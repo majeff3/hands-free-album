@@ -46,6 +46,7 @@ def build_small(base):
     picture(view / "Alpha.png", "ALPHA", (600, 600), transparent=True)
     picture(view / "Grid.bmp", "BMP", (800, 600))
     picture(view / "Large.jpg", "LARGE", (6000, 4000))
+    Image.new("RGB", (8192, 2), "teal").save(view / "Panorama.png")
 
     for number, album_hour in album_hours.items():
         album = lib / "甲" / "行程" / f"卷{number}"

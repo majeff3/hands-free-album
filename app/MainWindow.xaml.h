@@ -30,6 +30,7 @@ namespace winrt::HandsFreeAlbum::implementation
         album::Playback m_player;
         bool m_preparing{},m_savingSort{},m_catalogReady{};
         std::string m_photoRoot;
+        std::stop_source m_durationSave;
         std::stop_source m_preloadStop;
         std::filesystem::path m_preloadedPath;
         std::filesystem::file_time_type m_preloadedTime{};
@@ -55,7 +56,8 @@ namespace winrt::HandsFreeAlbum::implementation
         std::filesystem::path m_folder;
         album::Page m_page;
         std::vector<std::optional<album::Cursor>> m_pages;
-        std::map<std::string,std::stop_source> m_scans;
+        struct ScanJob { std::filesystem::path path; std::stop_source cancel; };
+        std::map<std::string,ScanJob> m_scans;
         std::map<std::string,winrt::hstring> m_scanErrors;
         std::uint64_t m_navigation{};
         bool m_inLibrary{}, m_changingRoots{};

@@ -85,7 +85,7 @@ namespace album
         Root add(fs::path const& path) const;
         void remove(std::string const& id) const;
         void setSort(Sort sort) const;
-        void setDuration(int milliseconds) const;
+        void setDuration(int milliseconds,std::stop_token superseded = {}) const;
         Id generation(std::string const& root) const;
         Id rebuild(Root const& root, std::stop_token stop = {},
                    std::function<void()> const& beforePublish = {}) const;

@@ -100,10 +100,11 @@ namespace album
         saveSettings(m_data,entries);
     }
 
-    void Catalog::setDuration(int milliseconds) const
+    void Catalog::setDuration(int milliseconds,std::stop_token superseded) const
     {
         if (milliseconds<500 || milliseconds>30000 || milliseconds%500) throw hresult_invalid_argument();
         FileLock lock(m_data/L"settings.lock");
+        if (superseded.stop_requested()) throw hresult_canceled();
         auto entries=readSettings(m_data);
         entries.durationMs=milliseconds;
         saveSettings(m_data,entries);

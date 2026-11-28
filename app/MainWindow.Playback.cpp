@@ -87,6 +87,9 @@ namespace winrt::HandsFreeAlbum::implementation
         auto root=m_photoRoot;
         auto mode=m_settings.sort;
         auto token=m_player.token();
+        m_durationSave.request_stop();
+        m_durationSave=std::stop_source{};
+        auto preference=m_durationSave.get_token();
         m_preparing=true;
         m_detailStop.request_stop(); ++m_qualityTicket; m_detailTimer.Stop();
         UpdatePlayControls();
@@ -94,13 +97,22 @@ namespace winrt::HandsFreeAlbum::implementation
         hstring error;
         apartment_context ui;
         co_await resume_background();
-        try { list=m_catalog->playlist(path,mode,root); m_catalog->setDuration(milliseconds); }
+        try { m_catalog->setDuration(milliseconds,preference); }
         catch (...) {error=to_message();}
         co_await ui;
-        if (m_closed || token!=m_player.token()) co_return;
+        if (m_closed || preference.stop_requested()) co_return;
+        if (error.empty()) m_settings.durationMs=milliseconds;
+        if (token!=m_player.token()) co_return;
+        if (error.empty())
+        {
+            co_await resume_background();
+            try { list=m_catalog->playlist(path,mode,root); }
+            catch (...) {error=to_message();}
+            co_await ui;
+            if (m_closed || token!=m_player.token()) co_return;
+        }
         m_preparing=false;
         if (!error.empty()) { UpdatePlayControls(); ShowError(L"無法開始播放",error); co_return; }
-        m_settings.durationMs=milliseconds;
         token=m_player.start(std::move(list),milliseconds);
         ErrorBar().IsOpen(false);
         bool resized=m_view.percent()!=100;

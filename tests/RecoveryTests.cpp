@@ -1,10 +1,13 @@
 #include "Catalog.h"
 #include "Database.h"
+#include "FileLock.h"
+#include "ImageLoader.h"
 #include <windows.h>
 #include <sddl.h>
 #include <winioctl.h>
 #include <winrt/Windows.Foundation.h>
 #include <iostream>
+#include <future>
 
 using namespace album;
 void require(bool,char const*);
@@ -20,6 +23,64 @@ int crashBeforePublish(fs::path const& data,std::wstring_view id)
 
 namespace
 {
+    void verifyConcurrentOpen(Catalog const& lib,fs::path const& data,Root const& root)
+    {
+        auto published=lib.generation(root.id);
+        std::future<Id> reader;
+        std::future_status status;
+        {
+            FileLock scan(data/L"scan.lock");
+            sql::Connection writer(lib.database(),true);
+            sql::Transaction batch(writer,true);
+            reader=std::async(std::launch::async,[&] {
+                winrt::init_apartment();
+                struct LeaveApartment { ~LeaveApartment() { winrt::uninit_apartment(); } } apartment;
+                Catalog reopened(data);
+                reopened.initialize();
+                auto page=reopened.page(root.id,{});
+                return page.found && !page.entries.empty() ? page.generation : 0;
+            });
+            status=reader.wait_for(std::chrono::seconds(3));
+        }
+        auto observed=reader.get();
+        require(status==std::future_status::ready && observed==published,
+                "opening an indexed catalog waited for the scanner writer");
+    }
+
+    void verifyMovedRoot(Catalog const& lib,fs::path const& data)
+    {
+        auto oldPath=data/L"original-name", newPath=data/L"new-name";
+        fs::create_directory(oldPath);
+        fs::copy_file(data.parent_path()/L"F-VIEW/Alpha.png",oldPath/L"photo.png");
+        auto original=lib.add(oldPath);
+        auto published=lib.rebuild(original);
+        auto count=lib.settings().roots.size();
+        {
+            FileLock lock(data/L"settings.lock");
+            auto legacy=readSettings(data);
+            legacy.roots.back().fileId.clear();
+            saveSettings(data,legacy);
+        }
+        require(!original.fileId.empty() && lib.add(oldPath).fileId==original.fileId,
+                "existing registration did not learn its NTFS identity");
+        bool rejected=false;
+        try {
+            lib.rebuild(original,{},[&] {
+                fs::rename(oldPath,newPath);
+                require(lib.add(newPath).id==original.id,"renamed root received a new identity");
+            });
+        } catch (winrt::hresult_canceled const&) { rejected=true; }
+        auto settings=Catalog(data).initialize();
+        auto const& moved=settings.roots.back();
+        require(rejected && settings.roots.size()==count && moved.id==original.id &&
+                moved.path==newPath && moved.name==newPath.filename(),"renamed root registration or stale scan");
+        auto page=lib.page(moved.id,{});
+        require(page.generation==published && page.entries.size()==1 &&
+                decodePhoto(moved.path/page.entries.front().relative,{32,32}).bitmap,"cached photo at new root");
+        require(lib.rebuild(moved)>published,"refresh after root rename");
+        lib.remove(moved.id);
+    }
+
     void interruptWorker(fs::path const& data,Root const& root)
     {
         std::wstring exe(32768,L'\0');
@@ -60,6 +121,9 @@ namespace
 void recoveryTests(Catalog const& lib,fs::path const& data,Root const& a,Root const& b)
 {
     auto previous=lib.generation(a.id);
+    verifyConcurrentOpen(lib,data,a);
+    verifyMovedRoot(lib,data);
+    std::cout<<"PASS review: hot reopen during an active write and renamed root during publish\n";
     interruptWorker(data,a);
     require(lib.generation(a.id)==previous && lib.generation(b.id)>0,"crashed worker changed published state");
     lib.initialize();
