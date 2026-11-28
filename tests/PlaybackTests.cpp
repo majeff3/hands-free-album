@@ -100,6 +100,12 @@ namespace
         require(p.target()==image(3) && !p.deadline(),"stale load accepted");
         p.move(1); p.failed(p.token()); require(p.target()==image(1),"missing image not skipped");
         p.failed(p.token()); require(p.active() && p.holding() && !p.deadline() && p.target()==image(3),"all missing must retain displayed image");
+        p.start(list,500); p.move(1); auto bound=p.token();
+        require(!p.targetIsDisplayed(),"pending target already on screen");
+        p.displayed(bound);
+        require(p.targetIsDisplayed() && !p.deadline(),"binding the bitmap started its clock before rendering");
+        p.move(1); p.displayed(bound); p.failed(p.token());
+        require(p.holding() && p.targetIsDisplayed() && p.target()==image(2),"hold lost the last bound bitmap");
         p.start(list,500); p.move(1); slow=p.token(); p.stop(); p.shown(slow,at(100));
         require(!p.deadline() && !p.expired(slow,at(700)),"stopped callback accepted");
         std::cout<<"PASS T3-08 delayed loads, fast opposite keys, missing successors, stale callbacks\n";

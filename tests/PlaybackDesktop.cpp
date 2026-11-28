@@ -2,6 +2,7 @@
 #include "MainWindow.xaml.h"
 #include "FileLock.h"
 #include "DesktopEnvironment.h"
+#include <winrt/Windows.System.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.Peers.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.Provider.h>
 #include <fstream>
@@ -55,6 +56,152 @@ namespace
 
 namespace winrt::HandsFreeAlbum::implementation
 {
+    IAsyncAction MainWindow::VerifyShortcutNavigation(album::Root root,fs::path output)
+    {
+        auto life=get_strong();
+        apartment_context ui;
+        std::ofstream report(output/L"navigation-review.csv",std::ios::binary);
+        report<<"case,passed,visible,zoom_percent\n";
+        bool passed=true;
+        auto observe=[&](char const* name,bool ok) {
+            report<<name<<','<<(ok ? "yes" : "no")<<','<<to_string(m_path.filename().native())<<','<<m_view.percent()<<'\n';
+            report.flush();
+            passed=passed && ok;
+        };
+        auto key=[this](UINT value)->IAsyncAction {
+            apartment_context dispatcher;
+            handle up(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+            auto received=Shell().PreviewKeyUp(auto_revoke,[&](auto&&,Input::KeyRoutedEventArgs const& args) {
+                if (static_cast<UINT>(args.Key())==value) SetEvent(up.get());
+            });
+            postTestKey(value);
+            auto delivered=co_await resume_on_signal(up.get(),3s);
+            co_await dispatcher;
+            check(delivered,"key did not reach the test viewer");
+        };
+        auto open=[this](fs::path path)->IAsyncAction {
+            if (m_inLibrary) ShowLibrary(false);
+            OpenPhoto(path);
+            co_await waitUntil([&]{return !m_loading && m_path==path;});
+        };
+        auto album=root.path/L"行程/卷3";
+        auto alias=album/L"p10.JPG";
+        co_await open(alias);
+        UpdateZoom(1);
+        auto source=PhotoImage().Source();
+        co_await key(VK_LEFT);
+        co_await waitUntil([this]{return !m_manualList.paths.empty() && !m_loading;});
+        observe("boundary-mixed-case-viewer",m_view.percent()==125 && PhotoImage().Source()==source);
+
+        co_await open(alias);
+        StartPlayback(3000);
+        co_await waitUntil([this]{return m_player.deadline().has_value();});
+        UpdateZoom(1);
+        source=PhotoImage().Source();
+        auto deadline=m_player.deadline();
+        co_await key(VK_LEFT);
+        co_await waitUntil([&]{return m_player.deadline() && m_player.deadline()>deadline;});
+        observe("boundary-mixed-case-playback",m_player.active() && m_view.percent()==125 && PhotoImage().Source()==source);
+        StopPlayback();
+
+        auto copies=output/L"manual-input";
+        co_await resume_background();
+        fs::create_directory(copies);
+        for (auto name:{L"P4.jpg",L"P3.jpg",L"P2.jpg",L"P1.jpg"}) fs::copy_file(album/name,copies/name);
+        co_await ui;
+        co_await open(copies/L"P4.jpg");
+        co_await key(VK_RIGHT);
+        co_await waitUntil([this]{return m_path.filename()==L"P3.jpg";});
+        co_await resume_background();
+        fs::rename(copies/L"P2.jpg",copies/L"P2.off");
+        co_await ui;
+        co_await key(VK_RIGHT);
+        co_await waitUntil([this]{return ErrorBar().IsOpen() && !m_loading;});
+        co_await key(VK_LEFT);
+        co_await waitUntil([this]{return !ErrorBar().IsOpen() && !m_loading;});
+        observe("reverse-after-missing",m_path.filename()==L"P4.jpg");
+        co_await open(copies/L"P4.jpg");
+        co_await resume_background();
+        fs::rename(copies/L"P2.off",copies/L"P2.jpg");
+        co_await ui;
+        co_await key(VK_RIGHT);
+        co_await waitUntil([this]{return m_path.filename()==L"P3.jpg";});
+        co_await resume_background();
+        fs::rename(copies/L"P2.jpg",copies/L"P2.off");
+        co_await ui;
+        co_await key(VK_RIGHT);
+        co_await waitUntil([this]{return ErrorBar().IsOpen() && !m_loading;});
+        co_await key(VK_RIGHT);
+        co_await waitUntil([this]{return !m_loading && m_path.filename()==L"P1.jpg";});
+        observe("continue-after-missing",!ErrorBar().IsOpen());
+
+        co_await open(album/L"P3.jpg");
+        ShowLibrary(true);
+        Navigate(root,L"行程/卷3");
+        co_await waitUntil([this]{return Tiles().IsEnabled();});
+        {
+            album::FileLock hold(m_catalog->database().parent_path()/L"settings.lock");
+            SortBox().SelectedIndex(static_cast<int>(album::Sort::NameAsc));
+            check(m_savingSort,"sort persistence was not pending");
+            ShowLibrary(false);
+            co_await key(VK_RIGHT);
+        }
+        co_await waitUntil([this]{return !m_savingSort && !m_loading && !m_manualList.paths.empty();});
+        observe("arrow-during-sort",m_settings.sort==album::Sort::NameAsc && m_path.filename()==L"P4.jpg");
+        ShowLibrary(true);
+        SortBox().SelectedIndex(static_cast<int>(album::Sort::NameDesc));
+        co_await waitUntil([this]{return !m_savingSort;});
+
+        co_await resume_background();
+        auto disposable=m_catalog->add(copies);
+        m_catalog->rebuild(disposable);
+        auto registered=m_catalog->settings();
+        co_await ui;
+        m_settings.roots=std::move(registered.roots);
+        Navigate(disposable);
+        co_await waitUntil([this]{return Tiles().IsEnabled();});
+        ShowLibrary(false); OpenPhoto(copies/L"P3.jpg",disposable.id);
+        co_await waitUntil([&]{return !m_loading && m_path==copies/L"P3.jpg";});
+        ShowLibrary(true);
+        co_await waitUntil([this]{return Tiles().IsEnabled();});
+        {
+            album::FileLock hold(m_catalog->database().parent_path()/L"settings.lock");
+            EditRoots(false);
+            ShowLibrary(false);
+            StartPlayback(2000);
+            check(m_preparing && m_changingRoots,"root update and playback preparation did not overlap");
+            co_await key(VK_ESCAPE);
+            observe("escape-during-library-write",!m_preparing && !m_player.active() && !m_path.empty());
+            if (m_preparing) StopPlayback();
+        }
+        co_await waitUntil([this]{return !m_changingRoots;});
+        co_await key(VK_ESCAPE);
+        co_await waitUntil([this]{return m_inLibrary && Tiles().IsEnabled();});
+        observe("escape-after-origin-removed",!m_root && m_path.empty());
+        Navigate(root,L"行程/卷3");
+        co_await waitUntil([this]{return Tiles().IsEnabled();});
+        ShowLibrary(false); OpenPhoto(album/L"P3.jpg",root.id);
+        co_await waitUntil([&]{return !m_loading && m_path==album/L"P3.jpg";});
+        ShowLibrary(true);
+        Navigate(root,L"行程/卷1");
+        co_await waitUntil([this]{return Tiles().IsEnabled();});
+        ShowLibrary(false);
+        co_await key(VK_ESCAPE);
+        co_await waitUntil([this]{return m_inLibrary && Tiles().IsEnabled();});
+        observe("escape-restores-original-album",m_root && m_root->id==root.id && m_folder==fs::path(L"行程/卷3"));
+        Navigate(root,L"行程/卷3");
+        co_await waitUntil([this]{return Tiles().IsEnabled();});
+        ShowLibrary(false); OpenPhoto(album/L"P3.jpg",root.id);
+        co_await waitUntil([&]{return !m_loading && m_path==album/L"P3.jpg";});
+        m_delayedPhoto=copies/L"P1.jpg";
+        OpenPhoto(m_delayedPhoto);
+        co_await key(VK_ESCAPE);
+        co_await resume_after(850ms); co_await ui;
+        observe("escape-during-direct-replacement",m_inLibrary && !m_loading && !PhotoImage().Source() &&
+                m_path.empty() && m_root && m_root->id==root.id && m_folder==fs::path(L"行程/卷3"));
+        check(passed,"shortcut navigation regression; see navigation-review.csv");
+    }
+
     IAsyncAction MainWindow::VerifyDesktopPlayback(fs::path fixture,fs::path output)
     {
         auto life=get_strong();
@@ -88,6 +235,7 @@ namespace winrt::HandsFreeAlbum::implementation
         fs::create_directory(output/L"frames");
         co_await ui;
         m_settings=immutable;
+        co_await VerifyShortcutNavigation(root,output);
         auto open=[this](fs::path path)->IAsyncAction {
             if (m_inLibrary) ShowLibrary(false);
             OpenPhoto(path);

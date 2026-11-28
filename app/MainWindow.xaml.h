@@ -20,18 +20,29 @@ namespace winrt::HandsFreeAlbum::implementation
         bool m_loading{}, m_closed{}, m_selecting{};
         Microsoft::UI::Dispatching::DispatcherQueueTimer m_detailTimer{nullptr};
         winrt::fire_and_forget SelectFile();
+        struct AlbumLocation
+        {
+            std::string rootId;
+            std::filesystem::path folder;
+            album::Sort sort{album::Sort::NameDesc};
+            std::vector<std::optional<album::Cursor>> pages;
+        };
+        AlbumLocation m_photoOrigin;
+        bool m_openFromAlbum{};
         void OpenPhoto(std::filesystem::path path, std::string rootId = {});
-        winrt::fire_and_forget LoadPhoto(std::filesystem::path path, album::Playback::Token playbackToken, std::string rootId = {});
+        winrt::fire_and_forget LoadPhoto(std::filesystem::path path, album::Playback::Token playbackToken,
+                                        std::optional<AlbumLocation> newOrigin = std::nullopt);
+        void RestorePhotoPage(AlbumLocation origin);
         void SetupShortcuts();
         void ClosePhoto();
         void ResetPhotoNavigation();
         void TurnLibraryPage(int direction);
         winrt::fire_and_forget MovePhoto(int direction);
         album::Playlist m_manualList;
+        size_t m_manualDisplayed{};
         std::vector<int> m_pendingDirections;
         std::uint64_t m_listRevision{};
         int m_wheelRemainder{};
-        bool m_albumViewer{};
         winrt::fire_and_forget Refine();
         album::Size ViewportSize();
         album::Size TargetPixels(double zoom);
@@ -40,7 +51,6 @@ namespace winrt::HandsFreeAlbum::implementation
         void ShowError(winrt::hstring const& title, winrt::hstring const& message);
         album::Playback m_player;
         bool m_preparing{},m_savingSort{},m_catalogReady{};
-        std::string m_photoRoot;
         std::stop_source m_durationSave;
         std::stop_source m_preloadStop;
         std::filesystem::path m_preloadedPath;
@@ -84,6 +94,7 @@ namespace winrt::HandsFreeAlbum::implementation
         std::vector<PlayEvent> m_playEvents;
         std::filesystem::path m_delayedPhoto;
         Windows::Foundation::IAsyncAction VerifyDesktopPlayback(std::filesystem::path fixture,std::filesystem::path output);
+        Windows::Foundation::IAsyncAction VerifyShortcutNavigation(album::Root root,std::filesystem::path output);
 #endif
         winrt::fire_and_forget InitializeLibrary();
         void ShowLibrary(bool visible);

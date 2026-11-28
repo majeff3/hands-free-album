@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "MainWindow.xaml.h"
+#include <utility>
 
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
@@ -42,6 +43,7 @@ namespace winrt::HandsFreeAlbum::implementation
             SortBox().SelectedIndex(static_cast<int>(m_settings.sort));
             co_return;
         }
+        ResetPhotoNavigation();
         m_savingSort=true;
         UpdatePlayControls();
         SortBox().IsEnabled(false);
@@ -65,6 +67,7 @@ namespace winrt::HandsFreeAlbum::implementation
         m_savingSort=false;
         UpdatePlayControls();
         SortBox().IsEnabled(true);
+        for (auto direction:std::exchange(m_pendingDirections,{})) MovePhoto(direction);
     }
 
     void MainWindow::UpdatePlayControls()
@@ -82,7 +85,7 @@ namespace winrt::HandsFreeAlbum::implementation
         auto life=get_strong();
         if (m_preparing || m_player.active() || m_path.empty() || m_loading || m_savingSort || !m_catalogReady || m_inLibrary || m_closed) co_return;
         auto path=m_path;
-        auto root=m_photoRoot;
+        auto root=m_photoOrigin.rootId;
         auto mode=m_settings.sort;
         auto token=m_player.token();
         ResetPhotoNavigation();
@@ -112,7 +115,6 @@ namespace winrt::HandsFreeAlbum::implementation
         }
         m_preparing=false;
         if (!error.empty()) { m_pendingDirections.clear(); UpdatePlayControls(); ShowError(L"無法開始播放",error); co_return; }
-        auto initial=list.paths.at(list.current);
         m_player.start(std::move(list),milliseconds);
         for (auto direction:m_pendingDirections) m_player.move(direction);
         m_pendingDirections.clear();
@@ -122,7 +124,7 @@ namespace winrt::HandsFreeAlbum::implementation
         m_view.reset();
         LayoutPhoto(true);
         Scroller().Focus(FocusState::Programmatic);
-        if (m_player.target()!=initial) DisplayTarget();
+        if (!m_player.targetIsDisplayed()) DisplayTarget();
         else if (resized)
         {
             m_render=CompositionTarget::Rendering([weak=get_weak(),token](auto&&,auto&&){
@@ -156,7 +158,7 @@ namespace winrt::HandsFreeAlbum::implementation
         CancelPlaybackWait();
         m_view.begin(); m_openStop.request_stop(); m_loading=false;
         m_preloadStop.request_stop();
-        if (m_path==m_player.target()) { ErrorBar().IsOpen(false); PlaybackShown(m_player.token()); }
+        if (m_player.targetIsDisplayed()) { ErrorBar().IsOpen(false); PlaybackShown(m_player.token()); }
         else LoadPhoto(m_player.target(),m_player.token());
     }
 

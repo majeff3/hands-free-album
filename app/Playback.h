@@ -21,6 +21,7 @@ namespace album
         }
         bool active() const { return m_list.current<m_list.paths.size(); }
         bool holding() const { return m_holding; }
+        bool targetIsDisplayed() const { return active() && m_list.current==m_displayed; }
         bool accepts(Token token) const { return active() && token==m_token; }
         Token token() const { return m_token; }
         fs::path const& target() const { return m_list.paths.at(m_list.current); }

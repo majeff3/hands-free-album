@@ -79,11 +79,14 @@ namespace winrt::HandsFreeAlbum::implementation
     {
         if (m_closed || m_player.active() || m_preparing) return;
         ResetPhotoNavigation();
-        m_albumViewer=!rootId.empty();
-        LoadPhoto(std::move(path),0,std::move(rootId));
+        AlbumLocation origin;
+        m_openFromAlbum=!rootId.empty();
+        if (m_openFromAlbum) origin={std::move(rootId),m_folder,m_settings.sort,m_pages};
+        LoadPhoto(std::move(path),0,std::move(origin));
     }
 
-    fire_and_forget MainWindow::LoadPhoto(std::filesystem::path path,album::Playback::Token playbackToken,std::string rootId)
+    fire_and_forget MainWindow::LoadPhoto(std::filesystem::path path,album::Playback::Token playbackToken,
+                                          std::optional<AlbumLocation> newOrigin)
     {
         auto lifetime = get_strong();
         apartment_context ui;
@@ -103,7 +106,7 @@ namespace winrt::HandsFreeAlbum::implementation
         album::DecodedPhoto decoded=cached ? m_preloaded : album::DecodedPhoto{};
         SoftwareBitmapSource source=cached ? m_preloadedSource : nullptr;
 #ifdef ALBUM_DESKTOP_TESTS
-        bool delay=playbackToken && path==m_delayedPhoto;
+        bool delay=path==m_delayedPhoto;
         if (delay) m_delayedPhoto.clear();
 #endif
         hstring error;
@@ -127,10 +130,16 @@ namespace winrt::HandsFreeAlbum::implementation
                 if (!cached) { source=SoftwareBitmapSource(); co_await source.SetBitmapAsync(decoded.bitmap); }
                 if (!m_view.commit(ticket, decoded.original)) co_return;
                 m_path = std::move(path);
-                if (!playbackToken) m_photoRoot=std::move(rootId);
                 m_wheelRemainder=0;
                 m_decoded = {double(decoded.bitmap.PixelWidth()), double(decoded.bitmap.PixelHeight())};
                 PhotoImage().Source(source);
+                if (playbackToken) m_player.displayed(playbackToken);
+                else m_manualDisplayed=m_manualList.current;
+                if (newOrigin)
+                {
+                    m_photoOrigin=std::move(*newOrigin);
+                    m_openFromAlbum=false;
+                }
                 FileLabel().Text(m_path.filename().native());
                 Automation::AutomationProperties::SetName(PhotoImage(), m_path.filename().native());
                 EmptyView().Visibility(Visibility::Collapsed);
@@ -139,7 +148,6 @@ namespace winrt::HandsFreeAlbum::implementation
                 LayoutPhoto(true);
                 if (playbackToken)
                 {
-                    m_player.displayed(playbackToken);
                     m_render=Media::CompositionTarget::Rendering([weak=get_weak(),playbackToken](auto&&,auto&&) {
                         if (auto self=weak.get(); self && self->m_player.accepts(playbackToken))
                         {
@@ -159,7 +167,7 @@ namespace winrt::HandsFreeAlbum::implementation
             if (playbackToken) PlaybackFailed(playbackToken,error);
             else
             {
-                if (!m_path.empty()) m_albumViewer=!m_photoRoot.empty();
+                if (!m_path.empty()) m_openFromAlbum=false;
                 UpdatePlayControls();
                 if (!m_path.empty()) m_detailTimer.Start();
                 ShowError(L"無法開啟 " + hstring(path.filename().native()), error);

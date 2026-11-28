@@ -163,6 +163,9 @@ namespace winrt::HandsFreeAlbum::implementation
                 co_await until([&]{return m_path==root.path/page1.back().relative;});
                 postTestKey(VK_RIGHT);
                 co_await until([&]{return m_path==root.path/firstOnSecond;});
+                ShowLibrary(true); Navigate(root);
+                co_await until([this]{return Tiles().IsEnabled() && !m_page.album;});
+                ShowLibrary(false);
                 postTestKey(VK_ESCAPE);
                 co_await until([this]{return m_inLibrary && Tiles().IsEnabled();});
                 expect(m_path.empty() && m_pages.size()==2 && m_page.entries.front().relative==firstOnSecond,"Esc lost the original album page");

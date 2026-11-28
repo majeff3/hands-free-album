@@ -121,6 +121,7 @@ namespace winrt::HandsFreeAlbum::implementation
         m_inLibrary=visible;
         if (visible)
         {
+            m_openFromAlbum=false;
             ResetPhotoNavigation();
             m_view.begin(); m_openStop.request_stop(); m_detailStop.request_stop(); ++m_qualityTicket;
             m_detailTimer.Stop(); m_loading=false;
@@ -131,6 +132,22 @@ namespace winrt::HandsFreeAlbum::implementation
         LibraryPanel().Visibility(visible?Visibility::Visible:Visibility::Collapsed);
         if (visible) Browse();
         else { Shell().UpdateLayout(); LayoutPhoto(false); }
+    }
+
+    void MainWindow::RestorePhotoPage(AlbumLocation origin)
+    {
+        auto root=std::find_if(m_settings.roots.begin(),m_settings.roots.end(),
+            [&](auto const& item){return item.id==origin.rootId;});
+        m_pages.clear();
+        if (root==m_settings.roots.end())
+        {
+            m_root.reset();
+            m_folder.clear();
+            return;
+        }
+        m_root=*root;
+        m_folder=std::move(origin.folder);
+        if (origin.sort==m_settings.sort) m_pages=std::move(origin.pages);
     }
 
     void MainWindow::Navigate(std::optional<album::Root> root,std::filesystem::path folder)

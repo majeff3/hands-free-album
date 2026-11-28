@@ -45,6 +45,6 @@ $package = Get-ChildItem build\packages-out -Recurse -Filter *.msix |
 .\scripts\Test.ps1
 ```
 
-建置產物與產生的資料位於 `build\`。驗收記錄包含 10,000 張圖片的讀取耗時、三組播放時長的原始數據及視窗錄影。[測試計劃](docs/test/test-plan.md) · [0.4.0.0 快捷鍵驗收](docs/acceptance/phase-3-playback.md#快捷鍵驗收) · [0.3.1.0 審查與回歸](docs/acceptance/review-0.3.1.md) · [0.3.0.0 驗收記錄](docs/acceptance/phase-3-playback.md#2026-11-25-實測記錄)
+建置產物與產生的資料位於 `build\`。驗收記錄包含 10,000 張圖片的讀取耗時、三組播放時長的原始數據及視窗錄影。[測試計劃](docs/test/test-plan.md) · [0.4.1.0 快捷鍵審查](docs/acceptance/phase-3-playback.md#快捷鍵審查回歸) · [0.4.0.0 快捷鍵驗收](docs/acceptance/phase-3-playback.md#快捷鍵驗收) · [0.3.1.0 審查與回歸](docs/acceptance/review-0.3.1.md) · [0.3.0.0 驗收記錄](docs/acceptance/phase-3-playback.md#2026-11-25-實測記錄)
 
 桌面驗證使用 `scripts/Build.ps1 -DesktopTests`。對已建好的大型測試庫執行 `scripts/Test-Desktop.ps1 -Data <測試庫> -OutputDirectory <新目錄> -Sort 0`，模式 0 到 3 對應上述選單的四個位置。以 `scripts/Test-Playback.ps1 -Data <測試庫副本> -OutputDirectory <新目錄>` 記錄三組實際時長。另加 `-Fixture <小型資料集>` 並指定獨立的 `-Data`，可重現四種排序、跳圖、慢圖與視窗調整的畫面。
