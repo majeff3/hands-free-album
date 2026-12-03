@@ -56,11 +56,12 @@ namespace album
                               std::sqrt((32.0 * 1024 * 1024) / (original.width * original.height))});
     }
 
-    DecodedPhoto decodePhoto(std::filesystem::path const& path, Size targetPixels, std::stop_token stop)
+    static DecodedPhoto decode(std::filesystem::path const& path, Size targetPixels, std::stop_token stop, bool fullImage)
     {
         if (!supportedExtension(path)) throw hresult_invalid_argument(L"僅支援 JPEG、PNG 與 BMP 圖片。");
         if (stop.stop_requested()) throw hresult_canceled();
         ++SourceCounters::originals;
+        if (fullImage) ++SourceCounters::fullImages;
         auto file = readResult(StorageFile::GetFileFromPathAsync(path.lexically_normal().make_preferred().native()), stop);
         auto stream = readResult(file.OpenAsync(FileAccessMode::Read), stop);
         auto decoder = readResult(BitmapDecoder::CreateAsync(stream), stop);
@@ -77,5 +78,15 @@ namespace album
         auto bitmap = readResult(decoder.GetSoftwareBitmapAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied,
             transform, ExifOrientationMode::RespectExifOrientation, ColorManagementMode::ColorManageToSRgb), stop);
         return {std::move(bitmap), original};
+    }
+
+    DecodedPhoto decodePhoto(std::filesystem::path const& path, Size targetPixels, std::stop_token stop)
+    {
+        return decode(path,targetPixels,stop,true);
+    }
+
+    DecodedPhoto decodeThumbnail(std::filesystem::path const& path, std::stop_token stop)
+    {
+        return decode(path,{256,256},stop,false);
     }
 }

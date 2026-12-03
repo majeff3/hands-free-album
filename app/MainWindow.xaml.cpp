@@ -34,6 +34,7 @@ namespace winrt::HandsFreeAlbum::implementation
             StopPlayback();
             for (auto& job : m_scans) job.second.cancel.request_stop();
             ++m_navigation;
+            m_pageStop.request_stop(); m_thumbStop.request_stop();
             m_view.close();
             m_detailTimer.Stop();
             m_openStop.request_stop();

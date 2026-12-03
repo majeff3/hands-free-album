@@ -42,6 +42,23 @@ namespace
 
 namespace winrt::HandsFreeAlbum::implementation
 {
+    IAsyncAction MainWindow::VerifyThumbnailPriority()
+    {
+        auto revision=m_navigation;
+        co_await until([&]{return std::any_of(m_thumbnailStarts.begin(),m_thumbnailStarts.end(),
+            [&](auto const& item){return item.revision==revision;});});
+        auto first=*std::find_if(m_thumbnailStarts.begin(),m_thumbnailStarts.end(),[&](auto const& item){return item.revision==revision;});
+        expect(first.index==(first.first+first.last)/2,"first thumbnail was not closest to the viewport centre");
+        co_await until([this,first]{return bool(m_thumbnails[first.index].image.Source());});
+        auto lastIndex=Tiles().Items().Size()-1;
+        expect(first.last+4<static_cast<int>(lastIndex) && !m_thumbnails[lastIndex].image.Source(),"distant thumbnail was loaded at entry");
+        Tiles().ScrollIntoView(Tiles().Items().GetAt(lastIndex));
+        co_await until([this,lastIndex]{return bool(m_thumbnails[lastIndex].image.Source());});
+        for (auto const& item:m_thumbnailStarts) if (item.revision==revision)
+            expect(item.index>=item.first-4 && item.index<=item.last+4,"thumbnail started outside the visible neighbourhood");
+        expect(album::SourceCounters::fullImages==0,"full-size image opened before selection");
+    }
+
     fire_and_forget MainWindow::RunDesktopTests()
     {
         auto life=get_strong();
@@ -59,6 +76,21 @@ namespace winrt::HandsFreeAlbum::implementation
             int round=arg.empty()?1:std::stoi(arg);
             expect(!m_settings.roots.empty(),"test root missing");
             auto root=m_settings.roots.front();
+            auto requestedAlbum=testVariable(L"HFA_UI_ALBUM");
+            if (!requestedAlbum.empty())
+            {
+                auto start=Clock::now();
+                Navigate(root,std::filesystem::path(requestedAlbum));
+                co_await until([this]{return Tiles().IsEnabled() && m_page.album && Tiles().Items().Size()==50;});
+                auto listTime=ms(start);
+                co_await VerifyThumbnailPriority();
+                auto opens=album::SourceCounters::originals.load();
+                expect(opens<50 && album::SourceCounters::directories==1,"scrolling decoded the whole page or listed other albums");
+                report<<"album_files,list_ms,first_thumbnail_index,source_directories,thumbnail_opens,full_image_opens\n"
+                      <<m_page.total<<','<<listTime<<','<<m_thumbnailStarts.front().index<<','
+                      <<album::SourceCounters::directories<<','<<opens<<','<<album::SourceCounters::fullImages<<"\n";
+                report.close(); Close(); co_return;
+            }
             auto play=testVariable(L"HFA_UI_PLAY_MS");
             if (!play.empty())
             {
@@ -119,11 +151,13 @@ namespace winrt::HandsFreeAlbum::implementation
                 expect(m_page.next.has_value(),"album absent");
                 m_pages.push_back(m_page.next); Browse(); co_await until([this]{return Tiles().IsEnabled();});
             }
+            auto beforeAlbumDirs=album::SourceCounters::directories.load(),beforeAlbumFiles=album::SourceCounters::originals.load();
             start=Clock::now(); Navigate(root,folder);
             co_await until([this]{return Tiles().IsEnabled() && m_page.album && Tiles().Items().Size()==50;});
             double list=ms(start);
-            auto listDirs=album::SourceCounters::directories.load(),listFiles=album::SourceCounters::originals.load();
+            auto listDirs=album::SourceCounters::directories.load()-beforeAlbumDirs,listFiles=album::SourceCounters::originals.load()-beforeAlbumFiles;
             auto page1=m_page.entries;
+            if (round==1) co_await VerifyThumbnailPriority();
             expect(m_page.next.has_value(),"second image page absent");
             ViewerButton().Focus(FocusState::Programmatic);
             postTestKey(VK_RIGHT);
@@ -144,10 +178,11 @@ namespace winrt::HandsFreeAlbum::implementation
             auto item=Tiles().Items().GetAt(uint32_t(it-m_page.entries.begin()));
             Tiles().ScrollIntoView(item);
             co_await until([item]{auto image=item.as<StackPanel>().Children().GetAt(0).as<Grid>().Children().GetAt(0).as<Image>();return bool(image.Source());});
+            auto beforePhotoDirs=album::SourceCounters::directories.load(),beforeFull=album::SourceCounters::fullImages.load();
             start=Clock::now(); ShowLibrary(false); OpenPhoto(path);
             co_await until([&]{return m_path==path && PhotoImage().Source();}); co_await drawn();
             double photo=ms(start);
-            auto photoDirs=album::SourceCounters::directories.load(),photoFiles=album::SourceCounters::originals.load();
+            auto photoDirs=album::SourceCounters::directories.load()-beforePhotoDirs,photoFiles=album::SourceCounters::fullImages.load()-beforeFull;
             if (round==1)
             {
                 ShowLibrary(true);
@@ -175,7 +210,8 @@ namespace winrt::HandsFreeAlbum::implementation
             report<<"round,covers_ms,list_ms,photo_ms,start_dirs,start_files,covers_dirs,covers_files,list_dirs,list_files,photo_dirs,photo_files\n"
                   <<round<<','<<std::fixed<<std::setprecision(3)<<covers<<','<<list<<','<<photo<<','<<startupDirs<<','<<startupFiles
                   <<','<<coverDirs<<','<<coverFiles<<','<<listDirs<<','<<listFiles<<','<<photoDirs<<','<<photoFiles<<"\n";
-            expect(!startupDirs && !startupFiles && !coverDirs && !coverFiles && !listDirs && !listFiles && !photoDirs && photoFiles==1,"unexpected source I/O");
+            expect(!startupDirs && !startupFiles && coverDirs<=12 && coverFiles<=12 && listDirs==1 && listFiles<=50 &&
+                   !photoDirs && photoFiles==1,"unexpected source I/O");
         }
         catch(hresult_error const& e) { report<<"ERROR "<<to_string(e.message())<<"\n"; }
         catch(std::exception const& e) { report<<"ERROR "<<e.what()<<"\n"; }

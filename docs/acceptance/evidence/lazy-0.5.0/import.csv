@@ -1,0 +1,5 @@
+dataset,version,schema,albums,candidate_files,source_directories,original_opens,elapsed_s,initial_db_bytes
+F-PERF,0.4.1.0,2,100,10000,101,10000,335.742,296505344
+F-PERF,0.5.0.0,3,100,10000,101,100,2.78442,3096576
+F-PERF,0.5.0.0,3,100,10000,101,100,2.84925,3096576
+user-library,0.5.0.0,3,66,12134,111,66,3.89019,3153920

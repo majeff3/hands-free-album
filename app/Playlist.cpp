@@ -35,18 +35,37 @@ namespace album
             return relative;
         }
 
-        Id findAlbum(sql::Connection const& db,Root const& root,Id gen,fs::path const& relative)
+        Id findAlbum(sql::Connection const& db,Root const& root,Id gen,fs::path const& relative,bool compact)
         {
-            constexpr char lookup[]="SELECT album_id FROM ImageEntry WHERE root_id=? AND gen=? AND relative_path=?";
+            std::string lookup=compact ? "SELECT node_id FROM Node WHERE kind=1 AND root_id=? AND gen=? AND relative_path=?"
+                                       : "SELECT album_id FROM ImageEntry WHERE root_id=? AND gen=? AND relative_path=?";
             auto lookupWith=[&](std::string query)->Id {
                 sql::Statement entry(db,query.c_str());
-                entry.bind(1,root.id); entry.bind(2,gen); entry.bind(3,relative.native());
+                entry.bind(1,root.id); entry.bind(2,gen); entry.bind(3,compact ? relative.parent_path().native() : relative.native());
                 return entry.next() ? entry.number(0) : 0;
             };
             if (auto album=lookupWith(lookup)) return album;
             // FileOpenPicker can return a spelling with different Windows path casing.
             return lookupWith(std::string(lookup)+" COLLATE windows_path");
         }
+    }
+
+    std::shared_ptr<Catalog::AlbumFiles const> Catalog::albumFiles(Root const& root,Id gen,fs::path const& folder,
+                                                                  Sort sort,std::stop_token stop) const
+    {
+        auto directory=root.path/folder;
+        {
+            std::lock_guard lock(m_filesMutex);
+            if (m_files && m_files->root==root.id && m_files->generation==gen && m_files->sort==sort &&
+                samePath(m_files->directory,directory)) return m_files;
+        }
+        auto entries=listSource(directory,stop);
+        orderPhotos(entries,sort);
+        auto files=std::make_shared<AlbumFiles>(AlbumFiles{root.id,gen,std::move(directory),sort,std::move(entries)});
+        std::lock_guard lock(m_filesMutex);
+        if (stop.stop_requested()) throw winrt::hresult_canceled();
+        m_files=files;
+        return files;
     }
 
     Playlist Catalog::playlist(fs::path const& photo,Sort sort,std::string const& preferredRoot) const
@@ -58,6 +77,8 @@ namespace album
             if ((a.id==preferredRoot)!=(b.id==preferredRoot)) return a.id==preferredRoot;
             return a.path.native().size()>b.path.native().size();
         });
+        std::optional<Root> indexedRoot;
+        Id indexedGeneration{};
         {
             sql::Connection db(database(),false);
             db.check(sqlite3_create_collation(db.handle,"windows_path",SQLITE_UTF16,nullptr,
@@ -66,6 +87,9 @@ namespace album
                         static_cast<wchar_t const*>(b),nb/2,TRUE)-CSTR_EQUAL;
                 }));
             sql::Transaction read(db,false);
+            sql::Statement schema(db,"PRAGMA user_version");
+            schema.next();
+            bool compact=schema.number(0)>=3;
             for (auto const& root:roots)
             {
                 auto relative=underRoot(path,root.path);
@@ -74,8 +98,14 @@ namespace album
                 generation.bind(1,root.id);
                 if (!generation.next()) continue;
                 auto gen=generation.number(0);
-                auto album=findAlbum(db,root,gen,relative);
+                auto album=findAlbum(db,root,gen,relative,compact);
                 if (!album) continue;
+                if (compact)
+                {
+                    indexedRoot=root;
+                    indexedGeneration=gen;
+                    break;
+                }
                 std::string query="SELECT n.relative_path FROM ImageEntry n WHERE n.root_id=? AND n.gen=? AND n.album_id=? ORDER BY ";
                 query+=orderBy(sort);
                 sql::Statement entries(db,query.c_str());
@@ -85,18 +115,27 @@ namespace album
                 return locateCurrent(std::move(paths),path);
             }
         }
+        if (indexedRoot)
+        {
+            auto folder=underRoot(path,indexedRoot->path).parent_path();
+            auto files=albumFiles(*indexedRoot,indexedGeneration,folder,sort);
+            std::vector<fs::path> paths;
+            paths.reserve(files->entries.size());
+            bool present=false;
+            for (auto const& entry : files->entries)
+            {
+                paths.push_back(files->directory/entry.name);
+                if (samePath(paths.back(),path)) present=true;
+            }
+            if (present) return locateCurrent(std::move(paths),path);
+        }
         return folderPlaylist(path,sort);
     }
 
     Playlist folderPlaylist(fs::path const& path,Sort sort)
     {
         auto siblings=listSource(path.parent_path());
-        std::erase_if(siblings,[](auto const& e){ return e.directory || !supportedExtension(e.name); });
-        if (sort==Sort::NameDesc) std::reverse(siblings.begin(),siblings.end());
-        if (sort==Sort::DateAsc || sort==Sort::DateDesc)
-            std::stable_sort(siblings.begin(),siblings.end(),[sort](auto const& a,auto const& b) {
-                return sort==Sort::DateAsc ? a.modified<b.modified : a.modified>b.modified;
-            });
+        orderPhotos(siblings,sort);
         std::vector<fs::path> paths;
         paths.reserve(siblings.size());
         for (auto const& entry:siblings) paths.push_back(path.parent_path()/entry.name);

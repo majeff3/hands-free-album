@@ -81,9 +81,20 @@ namespace winrt::HandsFreeAlbum::implementation
         std::map<std::string,ScanJob> m_scans;
         std::map<std::string,winrt::hstring> m_scanErrors;
         std::uint64_t m_navigation{};
-        bool m_inLibrary{}, m_changingRoots{};
+        bool m_inLibrary{}, m_changingRoots{}, m_legacyIndex{};
+        struct TileThumbnail
+        {
+            Microsoft::UI::Xaml::Controls::Image image{nullptr};
+            bool finished{};
+        };
+        std::vector<TileThumbnail> m_thumbnails;
+        std::optional<int> m_loadingThumb;
+        std::stop_source m_thumbStop, m_pageStop;
         void SetupLibrary();
 #ifdef ALBUM_DESKTOP_TESTS
+        struct ThumbnailStart { std::uint64_t revision; int index, first, last; };
+        std::vector<ThumbnailStart> m_thumbnailStarts;
+        Windows::Foundation::IAsyncAction VerifyThumbnailPriority();
         winrt::fire_and_forget RunDesktopTests();
         struct PlayEvent {
             album::Playback::Clock::time_point time;
@@ -103,8 +114,9 @@ namespace winrt::HandsFreeAlbum::implementation
         winrt::fire_and_forget EditRoots(bool add);
         winrt::fire_and_forget Scan(album::Root root);
         void DrawPage();
-        void AddTile(std::size_t index,winrt::hstring const& name,album::Kind kind,album::Id count);
-        winrt::fire_and_forget LoadThumb(Microsoft::UI::Xaml::Controls::Image image,std::size_t index,std::uint64_t revision);
+        void AddTile(std::size_t index,winrt::hstring const& name,album::Kind kind);
+        void ScheduleThumbnails();
+        winrt::fire_and_forget LoadThumb(int index,std::uint64_t revision,std::stop_token stop);
     };
 }
 namespace winrt::HandsFreeAlbum::factory_implementation

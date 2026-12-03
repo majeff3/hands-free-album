@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -52,13 +54,14 @@ namespace album
         std::wstring name;
         Id count{}, imageId{}, rank{}, modified{};
         Bytes cover;
+        fs::path coverPath;
     };
 
     struct Cursor { Id generation{}, rank{}, modified{}; };
 
     struct Page
     {
-        Id generation{}, lastSuccess{};
+        Id generation{}, lastSuccess{}, total{};
         bool album{}, found{}, restarted{};
         std::vector<Row> entries;
         std::optional<Cursor> next;
@@ -73,11 +76,12 @@ namespace album
 
     struct SourceCounters
     {
-        inline static std::atomic<unsigned long long> directories{}, originals{};
+        inline static std::atomic<unsigned long long> directories{}, originals{}, fullImages{};
     };
 
     bool nameLess(std::wstring_view left, std::wstring_view right);
-    std::vector<SourceEntry> listSource(fs::path const& directory);
+    std::vector<SourceEntry> listSource(fs::path const& directory, std::stop_token stop = {});
+    void orderPhotos(std::vector<SourceEntry>& entries, Sort sort);
     Id directoryTime(fs::path const& directory);
     Root identifyRoot(fs::path const& path);
     Settings readSettings(fs::path const& data);
@@ -87,7 +91,7 @@ namespace album
     {
     public:
         explicit Catalog(fs::path data) : m_data(std::move(data)) {}
-        Settings initialize(int schemaVersion = 2, std::function<void()> const& beforeUpgradeCommit = {}) const;
+        Settings initialize(int schemaVersion = 3, std::function<void()> const& beforeUpgradeCommit = {}) const;
         Settings settings() const;
         Root add(fs::path const& path) const;
         void remove(std::string const& id) const;
@@ -97,11 +101,24 @@ namespace album
         Id rebuild(Root const& root, std::stop_token stop = {},
                    std::function<void()> const& beforePublish = {}) const;
         Page page(std::string const& root, fs::path const& relative, std::optional<Cursor> after = {},
-                  int folderLimit = 12, int imageLimit = 50, Sort sort = Sort::NameDesc) const;
+                  int folderLimit = 12, int imageLimit = 50, Sort sort = Sort::NameDesc, std::stop_token stop = {}) const;
+        Bytes loadCover(Root const& root, Id gen, fs::path const& folder, Sort sort, std::stop_token stop = {}) const;
         Playlist playlist(fs::path const& photo, Sort sort, std::string const& preferredRoot = {}) const;
         Bytes thumbnail(std::string const& root, Id gen, Id imageId) const;
         fs::path database() const { return m_data / L"library.sqlite3"; }
     private:
+        struct AlbumFiles
+        {
+            std::string root;
+            Id generation;
+            fs::path directory;
+            Sort sort;
+            std::vector<SourceEntry> entries;
+        };
+        std::shared_ptr<AlbumFiles const> albumFiles(Root const& root, Id gen, fs::path const& folder,
+                                                   Sort sort, std::stop_token stop = {}) const;
+        mutable std::mutex m_filesMutex;
+        mutable std::shared_ptr<AlbumFiles const> m_files;
         fs::path m_data;
     };
 }

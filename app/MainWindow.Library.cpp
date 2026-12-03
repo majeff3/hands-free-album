@@ -51,6 +51,7 @@ namespace winrt::HandsFreeAlbum::implementation
         });
         NextPage().Click([this](auto&&,auto&&){ TurnLibraryPage(1); });
         PrevPage().Click([this](auto&&,auto&&){ TurnLibraryPage(-1); });
+        Tiles().LayoutUpdated([this](auto&&,auto&&){ ScheduleThumbnails(); });
         Tiles().ItemClick([this](auto&&,ItemClickEventArgs const& args){
             auto item = args.ClickedItem().as<FrameworkElement>();
             auto index = unbox_value<uint32_t>(item.Tag());
@@ -95,7 +96,8 @@ namespace winrt::HandsFreeAlbum::implementation
                 settings=m_catalog->initialize(1);
                 settings.sort=album::Sort::NameDesc;
             }
-            for (auto const& root:settings.roots) if (!m_catalog->generation(root.id)) pending.push_back(root);
+            if (upgradeWarning.empty())
+                for (auto const& root:settings.roots) if (!m_catalog->generation(root.id)) pending.push_back(root);
         }
         catch (...) { error=errorText(); }
         co_await ui;
@@ -104,6 +106,7 @@ namespace winrt::HandsFreeAlbum::implementation
         m_settings=std::move(settings);
         SortBox().SelectedIndex(static_cast<int>(m_settings.sort));
         m_catalogReady=true;
+        m_legacyIndex=!upgradeWarning.empty();
         SortBox().IsEnabled(upgradeWarning.empty());
         UpdatePlayControls();
         if (!m_settings.roots.empty() && m_path.empty() && !m_loading && !m_selecting) ShowLibrary(true);
@@ -118,6 +121,7 @@ namespace winrt::HandsFreeAlbum::implementation
     {
         if (visible && (m_player.active() || m_preparing)) return;
         ++m_navigation;
+        m_pageStop.request_stop(); m_thumbStop.request_stop();
         m_inLibrary=visible;
         if (visible)
         {
@@ -163,6 +167,9 @@ namespace winrt::HandsFreeAlbum::implementation
     {
         auto life=get_strong();
         auto revision=++m_navigation;
+        m_pageStop.request_stop(); m_thumbStop.request_stop();
+        m_pageStop=std::stop_source{};
+        auto stop=m_pageStop.get_token();
         if (!m_inLibrary || m_closed) co_return;
         if (m_pages.empty()) m_pages.emplace_back();
         auto root=m_root; auto folder=m_folder; auto cursor=m_pages.back();
@@ -176,9 +183,9 @@ namespace winrt::HandsFreeAlbum::implementation
         Breadcrumb().Text(trail);
         Tiles().IsEnabled(false);
         UpButton().IsEnabled(root.has_value());
-        AddButton().IsEnabled(!m_changingRoots);
+        AddButton().IsEnabled(!m_changingRoots && !m_legacyIndex);
         RemoveButton().IsEnabled(root.has_value() && !m_changingRoots);
-        RefreshButton().IsEnabled(root.has_value() && !m_scans.contains(root->id));
+        RefreshButton().IsEnabled(root.has_value() && !m_legacyIndex && !m_scans.contains(root->id));
         PrevPage().IsEnabled(false); NextPage().IsEnabled(false);
         album::Page page;
         hstring error;
@@ -186,7 +193,7 @@ namespace winrt::HandsFreeAlbum::implementation
         {
             apartment_context ui;
             co_await resume_background();
-            try { page=m_catalog->page(root->id,folder,cursor,12,50,sort); }
+            try { page=m_catalog->page(root->id,folder,cursor,12,50,sort,stop); }
             catch (...) { error=errorText(); }
             co_await ui;
             if (revision!=m_navigation || m_closed) co_return;
@@ -194,27 +201,34 @@ namespace winrt::HandsFreeAlbum::implementation
         if (page.restarted) m_pages.assign(1,std::nullopt);
         m_page=std::move(page);
         DrawPage();
-        if (!error.empty()) ShowError(L"無法讀取相冊索引",error);
+        if (!error.empty())
+        {
+            LibraryEmpty().Text(L"無法載入此資料夾");
+            ShowError(L"無法讀取相冊",error);
+        }
     }
 
     void MainWindow::DrawPage()
     {
         auto items=Tiles().Items();
         items.Clear();
+        m_thumbnails.assign(m_page.entries.size(),{});
         hstring status,empty;
         if (!m_root)
         {
-            for (size_t i=0;i<m_settings.roots.size();++i) AddTile(i,hstring(m_settings.roots[i].name),album::Kind::Group,0);
+            for (size_t i=0;i<m_settings.roots.size();++i) AddTile(i,hstring(m_settings.roots[i].name),album::Kind::Group);
             if (m_settings.roots.empty()) empty=L"加入資料夾以建立相冊庫";
         }
         else
         {
             for(size_t i=0;i<m_page.entries.size();++i)
             {
-                auto const& r=m_page.entries[i]; AddTile(i,hstring(r.name),r.kind,r.count);
+                auto const& r=m_page.entries[i]; AddTile(i,hstring(r.name),r.kind);
             }
             if (m_page.entries.empty()) empty=m_scans.contains(m_root->id) ? L"正在建立索引…" : L"尚無圖片";
             status=updateTime(m_page.lastSuccess);
+            if (m_page.found && !m_legacyIndex)
+                status=L"共 "+to_hstring(m_page.total)+(m_page.album ? L" 個圖片檔　" : L" 本相冊　")+status;
             if (m_scans.contains(m_root->id)) status=L"正在建立索引…  "+status;
             else if (m_scanErrors.contains(m_root->id)) status=L"更新失敗，可重新整理。"+status;
         }
@@ -222,9 +236,10 @@ namespace winrt::HandsFreeAlbum::implementation
         Tiles().IsEnabled(true);
         PrevPage().IsEnabled(m_pages.size()>1);
         NextPage().IsEnabled(m_page.next.has_value());
+        ScheduleThumbnails();
     }
 
-    void MainWindow::AddTile(std::size_t index,hstring const& name,album::Kind kind,album::Id count)
+    void MainWindow::AddTile(std::size_t index,hstring const& name,album::Kind kind)
     {
         StackPanel tile;
         tile.Width(140); tile.Spacing(3); tile.Margin({4,4,4,4});
@@ -239,45 +254,100 @@ namespace winrt::HandsFreeAlbum::implementation
         else
         {
             Image image; image.Stretch(Stretch::Uniform);
-            image.Loaded([weak=get_weak(),index,revision=m_navigation](IInspectable const& sender,auto&&){
-                if (auto self=weak.get()) {auto im=sender.as<Image>(); if (!im.Source()) self->LoadThumb(im,index,revision);}
-            });
+            m_thumbnails[index].image=image;
             canvas.Children().Append(image);
         }
         tile.Children().Append(canvas);
         TextBlock title; title.Text(name); title.TextTrimming(TextTrimming::CharacterEllipsis); tile.Children().Append(title);
-        if (kind==album::Kind::Album)
-        {
-            TextBlock size; size.Text(to_hstring(count)+L" 張圖片"); size.FontSize(12); tile.Children().Append(size);
-        }
         ToolTipService::SetToolTip(tile,box_value(!m_root ? hstring(m_settings.roots[index].path.native()) : name));
         Tiles().Items().Append(tile);
     }
 
-    fire_and_forget MainWindow::LoadThumb(Image image,std::size_t index,std::uint64_t revision)
+    void MainWindow::ScheduleThumbnails()
+    {
+        if (m_closed || !m_inLibrary || !m_root || m_thumbnails.empty() || !Tiles().IsEnabled()) return;
+        auto panel=Tiles().ItemsPanelRoot().try_as<ItemsWrapGrid>();
+        if (!panel) return;
+        int first=panel.FirstVisibleIndex(), last=panel.LastVisibleIndex();
+        if (first<0 || last<first || last>=static_cast<int>(m_thumbnails.size())) return;
+        constexpr int neighbours=4;
+        int begin=std::max(0,first-neighbours);
+        int end=std::min(static_cast<int>(m_thumbnails.size())-1,last+neighbours);
+        if (m_loadingThumb)
+        {
+            if (*m_loadingThumb<begin || *m_loadingThumb>end) m_thumbStop.request_stop();
+            return;
+        }
+        std::optional<int> nearest;
+        for (int i=begin;i<=end;++i)
+        {
+            auto const& tile=m_thumbnails[i];
+            if (!tile.image || tile.finished) continue;
+            if (!nearest || std::abs(2*i-first-last)<std::abs(2*(*nearest)-first-last)) nearest=i;
+        }
+        if (nearest)
+        {
+#ifdef ALBUM_DESKTOP_TESTS
+            m_thumbnailStarts.push_back({m_navigation,*nearest,first,last});
+#endif
+            m_loadingThumb=nearest;
+            m_thumbStop=std::stop_source{};
+            LoadThumb(*nearest,m_navigation,m_thumbStop.get_token());
+        }
+    }
+
+    fire_and_forget MainWindow::LoadThumb(int index,std::uint64_t revision,std::stop_token stop)
     {
         auto life=get_strong();
-        if (!m_root || revision!=m_navigation || index>=m_page.entries.size()) co_return;
         auto const& entry=m_page.entries[index];
         auto bytes=entry.cover;
-        auto id=entry.imageId; auto root=m_root->id; auto gen=m_page.generation;
+        auto id=entry.imageId; auto root=*m_root; auto gen=m_page.generation;
+        auto relative=entry.relative; auto kind=entry.kind; auto sort=m_settings.sort;
+        auto image=m_thumbnails[index].image;
+        album::DecodedPhoto decoded;
         apartment_context ui;
         if (bytes.empty())
         {
             co_await resume_background();
-            try { bytes=m_catalog->thumbnail(root,gen,id); } catch (...) {}
+            try
+            {
+                if (kind==album::Kind::Album) bytes=m_catalog->loadCover(root,gen,relative,sort,stop);
+                else if (id) bytes=m_catalog->thumbnail(root.id,gen,id);
+                else decoded=album::decodeThumbnail(root.path/relative,stop);
+            }
+            catch (...) { /* A failed tile must not prevent its neighbours from appearing. */ }
             co_await ui;
         }
-        if (bytes.empty() || m_closed || revision!=m_navigation) co_return;
+        Media::ImageSource source{nullptr};
         try
         {
-            InMemoryRandomAccessStream stream;
-            DataWriter writer(stream); writer.WriteBytes(bytes); co_await writer.StoreAsync(); writer.DetachStream();
-            stream.Seek(0);
-            BitmapImage bitmap; co_await bitmap.SetSourceAsync(stream);
-            if (!m_closed && revision==m_navigation) image.Source(bitmap);
+            if (!stop.stop_requested() && decoded.bitmap)
+            {
+                SoftwareBitmapSource bitmap;
+                co_await bitmap.SetBitmapAsync(decoded.bitmap);
+                source=bitmap;
+            }
+            else if (!stop.stop_requested() && !bytes.empty())
+            {
+                InMemoryRandomAccessStream stream;
+                DataWriter writer(stream); writer.WriteBytes(bytes); co_await writer.StoreAsync(); writer.DetachStream();
+                stream.Seek(0);
+                BitmapImage bitmap; co_await bitmap.SetSourceAsync(stream);
+                source=bitmap;
+            }
+            if (!m_closed && revision==m_navigation && !stop.stop_requested())
+            {
+                m_thumbnails[index].finished=true;
+                if (source) image.Source(source);
+                else ToolTipService::SetToolTip(image,box_value(L"無法讀取縮圖"));
+            }
         }
-        catch (hresult_error const&) {}
+        catch (hresult_error const&)
+        {
+            if (!m_closed && revision==m_navigation && !stop.stop_requested()) m_thumbnails[index].finished=true;
+        }
+        m_loadingThumb.reset();
+        if (!m_closed) DispatcherQueue().TryEnqueue([weak=get_weak()] { if (auto self=weak.get()) self->ScheduleThumbnails(); });
     }
 
     fire_and_forget MainWindow::EditRoots(bool add)

@@ -59,7 +59,7 @@ int wmain(int argc, wchar_t** argv)
         if (argc==3 && std::wstring_view(argv[1])==L"--plans") return reportPlans(argv[2]);
         if (argc==4 && std::wstring_view(argv[1])==L"--crash-at-publish") return crashBeforePublish(argv[2],argv[3]);
         if (argc==4 && (std::wstring_view(argv[1])==L"--build-perf" || std::wstring_view(argv[1])==L"--build-v1-perf"))
-            return buildPerformanceCatalog(fs::absolute(argv[2]),fs::absolute(argv[3]),std::wstring_view(argv[1])==L"--build-v1-perf"?1:2);
+            return buildPerformanceCatalog(fs::absolute(argv[2]),fs::absolute(argv[3]),std::wstring_view(argv[1])==L"--build-v1-perf"?1:3);
         if (argc != 2) throw std::runtime_error("Pass the small test fixture directory.");
         auto root = fs::absolute(argv[1]);
         auto view = root / L"F-VIEW";

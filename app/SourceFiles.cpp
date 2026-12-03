@@ -1,4 +1,5 @@
 #include "Catalog.h"
+#include "ImageLoader.h"
 #include <windows.h>
 #include <winrt/base.h>
 #include <algorithm>
@@ -59,8 +60,9 @@ namespace album
         return fileTime(attributes.ftLastWriteTime);
     }
 
-    std::vector<SourceEntry> listSource(fs::path const& directory)
+    std::vector<SourceEntry> listSource(fs::path const& directory, std::stop_token stop)
     {
+        if (stop.stop_requested()) throw winrt::hresult_canceled();
         ++SourceCounters::directories;
         WIN32_FIND_DATAW f{};
         HANDLE search = FindFirstFileExW((directory/L"*").c_str(),FindExInfoBasic,&f,FindExSearchNameMatch,nullptr,FIND_FIRST_EX_LARGE_FETCH);
@@ -73,6 +75,7 @@ namespace album
         std::vector<SourceEntry> entries;
         do
         {
+            if (stop.stop_requested()) throw winrt::hresult_canceled();
             std::wstring name(f.cFileName);
             if (name == L"." || name == L".." || redirectsName(f.dwFileAttributes,f.dwReserved0)) continue;
             entries.push_back({std::move(name),bool(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY),
@@ -81,5 +84,16 @@ namespace album
         if (GetLastError() != ERROR_NO_MORE_FILES) winrt::throw_last_error();
         std::sort(entries.begin(),entries.end(),[](auto const& a,auto const& b) { return nameLess(a.name,b.name); });
         return entries;
+    }
+
+    void orderPhotos(std::vector<SourceEntry>& entries, Sort sort)
+    {
+        // listSource supplies natural ascending order, including the name tie-break for dates.
+        std::erase_if(entries, [](auto const& entry) { return entry.directory || !supportedExtension(entry.name); });
+        if (sort == Sort::NameDesc) std::reverse(entries.begin(), entries.end());
+        if (sort == Sort::DateAsc || sort == Sort::DateDesc)
+            std::stable_sort(entries.begin(), entries.end(), [sort](auto const& a, auto const& b) {
+                return sort == Sort::DateAsc ? a.modified < b.modified : a.modified > b.modified;
+            });
     }
 }

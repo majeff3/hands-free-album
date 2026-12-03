@@ -35,16 +35,15 @@ namespace
         } while (cursor);
         return rows;
     }
-    void checkPlan(fs::path const& dbPath,Sort mode,bool album)
+    void checkFolderPlan(fs::path const& dbPath,Sort mode)
     {
         sql::Connection db(dbPath,false);
-        std::string query="EXPLAIN QUERY PLAN SELECT n.relative_path FROM ";
-        query+=album ? "ImageEntry n WHERE root_id=?1 AND gen=?2 AND album_id=?3" : "Node n WHERE root_id=?1 AND gen=?2 AND parent_id=?3";
+        std::string query="EXPLAIN QUERY PLAN SELECT n.relative_path FROM Node n WHERE root_id=?1 AND gen=?2 AND parent_id=?3";
         query+=afterCursor(mode); query+=" ORDER BY "; query+=orderBy(mode); query+=" LIMIT 50";
         sql::Statement s(db,query.c_str());
         std::string plan;
         while(s.next()) plan+=winrt::to_string(s.wide(3));
-        std::string expected=album?"image_":"node_";
+        std::string expected="node_";
         expected+=mode==Sort::DateAsc ? "date_asc" : mode==Sort::DateDesc ? "date_desc" : "name";
         require(plan.find(expected)!=plan.npos && plan.find("TEMP")==plan.npos,"unexpected list query plan");
         std::cout<<"  "<<plan<<"\n";
@@ -139,8 +138,19 @@ void playbackTests(fs::path const& fixture)
         sql::Connection repaired(lib.database(),true);
         repaired.exec("ALTER TABLE RootState RENAME COLUMN damaged_gen TO active_gen");
     }
-    lib.initialize();
+    lib.initialize(2);
     require(scalar(lib.database(),"PRAGMA user_version")==2 && scalar(lib.database(),"SELECT count(*) FROM Cover")==24,"v2 backfill");
+    rolledBack=false;
+    try { lib.initialize(3,[]{throw std::runtime_error("v3 rollback");}); }
+    catch(std::runtime_error const& e) { rolledBack=std::string(e.what())=="v3 rollback"; }
+    require(rolledBack && scalar(lib.database(),"PRAGMA user_version")==2 &&
+            scalar(lib.database(),"SELECT count(*) FROM ImageEntry")==10,"failed compact migration changed v2");
+    lib.initialize();
+    require(scalar(lib.database(),"PRAGMA user_version")==3 &&
+            scalar(lib.database(),"SELECT count(*) FROM ImageEntry")==scalar(lib.database(),"SELECT count(*) FROM (SELECT DISTINCT root_id,gen,image_id FROM Cover)") &&
+            scalar(lib.database(),"SELECT count(*) FROM Thumbnail")==scalar(lib.database(),"SELECT count(*) FROM ImageEntry") &&
+            lib.page(a.id,{}).total==5 && SourceCounters::directories==foldersBefore && SourceCounters::originals==filesBefore,
+            "compact migration lost covers, retained other pictures or touched sources");
     fs::path relative=L"行程\\卷3"; auto folder=a.path/relative;
     for(int m=0;m<4;++m)
     {
@@ -152,11 +162,11 @@ void playbackTests(fs::path const& fixture)
         {
             require(groups[i].name==L"卷"+std::to_wstring(folders[m][i]),"directory modification time/order");
             require(entries[i].name==image(photos[m][i]) && list.paths[i].filename()==entries[i].name,"photo order");
-            if (groups[i].name==L"卷3") require(groups[i].imageId==entries.front().imageId && !groups[i].cover.empty(),"mode cover");
+            if (groups[i].name==L"卷3") require(groups[i].coverPath==entries.front().relative && !groups[i].cover.empty(),"mode cover");
         }
-        checkPlan(lib.database(),mode,false); checkPlan(lib.database(),mode,true);
+        checkFolderPlan(lib.database(),mode);
     }
-    require(foldersBefore==SourceCounters::directories && filesBefore==SourceCounters::originals,"indexed sorting or upgrade read source images");
+    require(foldersBefore+4==SourceCounters::directories && filesBefore==SourceCounters::originals,"album snapshot reused across paging and playback");
     lib.setSort(Sort::DateAsc);
     for (int ms=500;ms<=30000;ms+=500) { lib.setDuration(ms); require(lib.settings().durationMs==ms,"duration persistence"); }
     std::stop_source superseded;
@@ -166,7 +176,7 @@ void playbackTests(fs::path const& fixture)
     require(discarded && lib.settings().durationMs==30000,"superseded duration overwrote the confirmed value");
     auto reopened=Catalog(data).initialize();
     require(reopened.sort==Sort::DateAsc && reopened.durationMs==30000 && reopened.roots[0].id==a.id && reopened.roots[1].id==b.id,"reopened preferences");
-    std::cout<<"PASS T3-01/09 all four folder orders, image orders, covers and paginated index plans; v1 rollback then v2 without source reads\n";
+    std::cout<<"PASS T3-01/09 four orders and covers; v1/v2 rollback and v3 migration without source reads\n";
     auto outside=lib.playlist(fixture/L"庫外/Outside2.png",Sort::NameDesc);
     require(outside.paths.at(outside.current+1).filename()==L"Outside1.png","direct-open outside fallback");
     auto mixed=lib.playlist(folder/L"p3.JPG",Sort::NameDesc);

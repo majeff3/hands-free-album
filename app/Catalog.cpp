@@ -49,7 +49,7 @@ PRAGMA user_version=1;
             Statement ver(db,"PRAGMA user_version");
             ver.next();
             auto current=ver.number(0);
-            if (current>2) throw hresult_error(E_FAIL,L"索引版本較新，請更新應用程式。");
+            if (current>3) throw hresult_error(E_FAIL,L"索引版本較新，請更新應用程式。");
             return current;
         }
 
@@ -77,21 +77,40 @@ PRAGMA user_version=1;
             std::optional<Transaction> migration;
             if (current<wanted)
             {
-                if (current==1) upgradeLock.emplace(path.parent_path()/L"scan.lock");
+                if (current>0) upgradeLock.emplace(path.parent_path()/L"scan.lock");
                 db.exec("PRAGMA journal_mode=WAL");
                 migration.emplace(db,true);
                 current=version(db);
                 if (current==0) db.exec(schema);
-                if (current<2 && wanted==2)
+                if (current<2 && wanted>=2)
                 {
                     db.exec("CREATE INDEX node_date_asc ON Node(root_id,gen,parent_id,mtime_utc ASC,name_rank ASC);"
                             "CREATE INDEX node_date_desc ON Node(root_id,gen,parent_id,mtime_utc DESC,name_rank ASC);"
                             "CREATE INDEX image_date_asc ON ImageEntry(root_id,gen,album_id,mtime_utc ASC,name_rank ASC);"
                             "CREATE INDEX image_date_desc ON ImageEntry(root_id,gen,album_id,mtime_utc DESC,name_rank ASC);");
                     addCovers(db);
-                    if (beforeCommit) beforeCommit();
                     db.exec("PRAGMA user_version=2");
                 }
+                if (current<3 && wanted>=3)
+                {
+                    // Retain the covers of existing offline roots. Other image rows own their
+                    // thumbnails through a cascading foreign key and are no longer needed.
+                    db.exec(R"sql(
+                        DELETE FROM ImageEntry AS i WHERE NOT EXISTS (
+                            SELECT 1 FROM Cover c WHERE (c.root_id,c.gen,c.album_id,c.image_id)=
+                                                        (i.root_id,i.gen,i.album_id,i.image_id));
+                        ALTER TABLE Node ADD COLUMN album_count INTEGER NOT NULL DEFAULT 0;
+                        WITH RECURSIVE ancestors(root_id,gen,node_id) AS (
+                            SELECT root_id,gen,node_id FROM Node WHERE kind=1
+                            UNION ALL SELECT n.root_id,n.gen,n.parent_id FROM ancestors a
+                            JOIN Node n USING(root_id,gen,node_id) WHERE n.parent_id IS NOT NULL
+                        ), counts AS (SELECT root_id,gen,node_id,count(*) AS total FROM ancestors GROUP BY 1,2,3)
+                        UPDATE Node AS n SET album_count=c.total FROM counts c
+                            WHERE (n.root_id,n.gen,n.node_id)=(c.root_id,c.gen,c.node_id);
+                        PRAGMA user_version=3;
+                    )sql");
+                }
+                if (beforeCommit) beforeCommit();
             }
             Statement probe(db,"SELECT active_gen FROM RootState LIMIT 1");
             probe.next();
@@ -134,11 +153,21 @@ PRAGMA user_version=1;
             return result;
         }
 
+        DecodedPhoto decodeCover(fs::path const& path, std::stop_token stop)
+        {
+            try { return decodeThumbnail(path,stop); }
+            catch (hresult_error const& error)
+            {
+                if (invalidImage(error.code()) || error.code()==HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) return {};
+                throw;
+            }
+        }
+
         struct Frame
         {
             fs::path relative;
             Id id{}, images{}, cover{};
-            bool hasChildren{};
+            Id childAlbums{};
             std::vector<SourceEntry> entries;
             size_t position{};
         };
@@ -146,18 +175,22 @@ PRAGMA user_version=1;
         class Scanner
         {
         public:
-            Scanner(Connection const& db, Root const& root, Id gen, std::stop_token stop)
-              : m_db(db),m_root(root),m_gen(gen),m_stop(stop),
+            Scanner(Connection const& db, Root const& root, Id gen, std::stop_token stop, bool compact, Sort sort)
+              : m_db(db),m_root(root),m_gen(gen),m_stop(stop),m_compact(compact),m_sort(sort),
                 node(db,"INSERT INTO Node(root_id,gen,node_id,parent_id,relative_path,name,mtime_utc,name_rank) VALUES(?,?,?,?,?,?,?,?)"),
                 photo(db,"INSERT INTO ImageEntry VALUES(?,?,?,?,?,?,?,?,?,?,?)"),
                 thumb(db,"INSERT INTO Thumbnail VALUES(?,?,?,?)"),
-                cover(db,"INSERT INTO Cover VALUES(?,?,?,0,?)"),
-                finish(db,"UPDATE Node SET kind=?,image_count=? WHERE root_id=? AND gen=? AND node_id=?"),
+                cover(db,"INSERT INTO Cover VALUES(?,?,?,?,?)"),
+                finish(db,compact ? "UPDATE Node SET kind=?1,image_count=?2,album_count=?6 WHERE root_id=?3 AND gen=?4 AND node_id=?5"
+                                  : "UPDATE Node SET kind=?,image_count=? WHERE root_id=? AND gen=? AND node_id=?"),
                 prune(db,"DELETE FROM Node WHERE root_id=? AND gen=? AND node_id=?") {}
 
             void scan()
             {
-                auto batch = std::make_unique<Transaction>(m_db,true);
+                // Legacy imports batch every photo. In v3, source I/O can take seconds
+                // on a removable drive; leave the writer available while reading a cover.
+                std::optional<Transaction> batch;
+                if (!m_compact) batch.emplace(m_db,true);
                 push({},0,m_root.name,directoryTime(m_root.path),0);
                 unsigned work{};
                 while (!frames.empty())
@@ -174,20 +207,26 @@ PRAGMA user_version=1;
                     }
                     else
                     {
-                        bool keep = current.images || current.hasChildren || frames.size()==1;
+                        auto albums = current.childAlbums + (current.images ? 1 : 0);
+                        bool keep = albums || frames.size()==1;
                         if (keep)
                         {
                             finish.bind(1,current.images ? 1 : 0); finish.bind(2,current.images);
+                            if (m_compact) finish.bind(6,albums);
                             keys(finish,3); finish.bind(5,current.id); finish.run();
-                            if (current.images) { keys(cover); cover.bind(3,current.id); cover.bind(4,current.cover); cover.run(); }
+                            if (current.images)
+                            {
+                                keys(cover); cover.bind(3,current.id); cover.bind(4,static_cast<int>(m_sort));
+                                cover.bind(5,current.cover); cover.run();
+                            }
                         }
                         else { keys(prune); prune.bind(3,current.id); prune.run(); }
                         frames.pop_back();
-                        if (!frames.empty() && keep) frames.back().hasChildren = true;
+                        if (!frames.empty()) frames.back().childAlbums += albums;
                     }
-                    if (++work % 50 == 0) { batch->commit(); batch = std::make_unique<Transaction>(m_db,true); }
+                    if (batch && ++work % 50 == 0) { batch->commit(); batch.emplace(m_db,true); }
                 }
-                batch->commit();
+                if (batch) batch->commit();
             }
         private:
             void keys(Statement& s,int start=1) { s.bind(start,m_root.id); s.bind(start+1,m_gen); }
@@ -197,20 +236,36 @@ PRAGMA user_version=1;
                 keys(node); node.bind(3,id);
                 if (parent) node.bind(4,parent); else node.null(4);
                 node.bind(5,relative.native()); node.bind(6,name); node.bind(7,modified); node.bind(8,rank); node.run();
-                auto entries = listSource(m_root.path/relative);
-                frames.push_back({std::move(relative),id,0,0,false,std::move(entries),0});
+                auto entries = listSource(m_root.path/relative,m_stop);
+                Frame frame{std::move(relative),id};
+                if (m_compact)
+                {
+                    // Keep just child directories on the traversal stack. Only the first
+                    // decodable photo in the selected order contributes pixels to the index.
+                    for (auto& entry : entries) if (entry.directory) frame.entries.push_back(std::move(entry));
+                    orderPhotos(entries,m_sort);
+                    for (size_t i=0;i<entries.size();++i)
+                    {
+                        addImage(frame,frame.relative/entries[i].name,entries[i],static_cast<Id>(i+1));
+                        if (frame.cover) { frame.images=static_cast<Id>(entries.size()); break; }
+                    }
+                }
+                else frame.entries=std::move(entries);
+                frames.push_back(std::move(frame));
             }
             void addImage(Frame& frame,fs::path const& path,SourceEntry const& entry,Id rank)
             {
-                DecodedPhoto image;
-                try { image = decodePhoto(m_root.path/path,{256,256},m_stop); }
-                catch (hresult_error const& error) { if (invalidImage(error.code())) return; throw; }
+                auto image = decodeCover(m_root.path/path,m_stop);
+                if (!image.bitmap) return;
                 auto bytes = encodeThumbnail(image.bitmap,path);
                 auto id = ++nextImage;
+                std::optional<Transaction> write;
+                if (m_compact) write.emplace(m_db,true);
                 keys(photo); photo.bind(3,id); photo.bind(4,frame.id); photo.bind(5,path.native()); photo.bind(6,entry.name);
                 photo.bind(7,entry.modified); photo.bind(8,entry.size); photo.bind(9,Id(image.original.width));
                 photo.bind(10,Id(image.original.height)); photo.bind(11,rank); photo.run();
                 keys(thumb); thumb.bind(3,id); thumb.bind(4,bytes); thumb.run();
+                if (write) write->commit();
                 ++frame.images;
                 frame.cover = id;
             }
@@ -218,6 +273,8 @@ PRAGMA user_version=1;
             Root const& m_root;
             Id m_gen, nextNode{}, nextImage{};
             std::stop_token m_stop;
+            bool m_compact;
+            Sort m_sort;
             Statement node,photo,thumb,cover,finish,prune;
             std::vector<Frame> frames;
         };
@@ -228,9 +285,13 @@ PRAGMA user_version=1;
             checkStop(stop);
             Connection db(dbPath,true);
             Id gen;
+            auto schemaVersion=version(db);
+            Sort mode=Sort::NameDesc;
             {
                 FileLock settingsLock(data/L"settings.lock");
-                requireRegistered(readSettings(data),root);
+                auto config=readSettings(data);
+                requireRegistered(config,root);
+                if (schemaVersion>=3) mode=config.sort;
                 Transaction tx(db,true);
                 Statement reg(db,"INSERT OR IGNORE INTO RootState(root_id) VALUES(?)");
                 reg.bind(1,root.id); reg.run();
@@ -242,19 +303,23 @@ PRAGMA user_version=1;
             }
             try
             {
-                Scanner(db,root,gen,stop).scan();
+                Scanner(db,root,gen,stop,schemaVersion>=3,mode).scan();
                 if (beforePublish) beforePublish();
                 FileLock settingsLock(data/L"settings.lock");
                 requireRegistered(readSettings(data),root);
                 checkStop(stop);
                 Transaction tx(db,true);
-                Statement invalid(db,R"sql(SELECT 1 FROM Node n WHERE n.root_id=? AND n.gen=? AND n.kind=1 AND
+                Statement invalid(db,schemaVersion>=3 ? R"sql(SELECT 1 FROM Node n WHERE n.root_id=? AND n.gen=? AND n.kind=1
+                    AND NOT EXISTS (SELECT 1 FROM Cover c JOIN Thumbnail t USING(root_id,gen,image_id)
+                        WHERE (c.root_id,c.gen,c.album_id,c.sort_mode)=(n.root_id,n.gen,n.node_id,?)) LIMIT 1)sql"
+                    : R"sql(SELECT 1 FROM Node n WHERE n.root_id=? AND n.gen=? AND n.kind=1 AND
                     (n.image_count!=(SELECT count(*) FROM ImageEntry i WHERE i.root_id=n.root_id AND i.gen=n.gen AND i.album_id=n.node_id)
                      OR (SELECT image_id FROM Cover c WHERE c.root_id=n.root_id AND c.gen=n.gen AND c.album_id=n.node_id AND c.sort_mode=0)
                      IS NOT (SELECT image_id FROM ImageEntry i WHERE i.root_id=n.root_id AND i.gen=n.gen AND i.album_id=n.node_id ORDER BY name_rank DESC LIMIT 1)) LIMIT 1)sql");
                 invalid.bind(1,root.id); invalid.bind(2,gen);
+                if (schemaVersion>=3) invalid.bind(3,static_cast<int>(mode));
                 if (invalid.next()) throw hresult_error(E_FAIL,L"索引圖片數或封面不一致。");
-                if (version(db)==2) addCovers(db,&root.id,gen);
+                if (schemaVersion==2) addCovers(db,&root.id,gen);
                 Statement publish(db,"UPDATE RootState SET active_gen=?,last_success=unixepoch() WHERE root_id=?");
                 publish.bind(1,gen); publish.bind(2,root.id); publish.run();
                 tx.commit();
@@ -279,6 +344,7 @@ PRAGMA user_version=1;
 
     Settings Catalog::initialize(int schemaVersion,std::function<void()> const& beforeCommit) const
     {
+        { std::lock_guard lock(m_filesMutex); m_files.reset(); }
         fs::create_directories(m_data);
         auto entries = settings();
         auto path = database();
@@ -378,27 +444,33 @@ PRAGMA user_version=1;
         return build(m_data,database(),root,stop,beforePublish);
     }
 
-    Page Catalog::page(std::string const& root,fs::path const& relative,std::optional<Cursor> after,
-                       int folderLimit,int imageLimit,Sort sort) const
+    static Page indexedPage(fs::path const& database,std::string const& root,fs::path const& relative,
+                            std::optional<Cursor> after,int folderLimit,int imageLimit,Sort sort,bool& listAlbum)
     {
-        Connection db(database(),false);
+        Connection db(database,false);
         Transaction read(db,false);
         Page result;
+        bool compact=version(db)>=3;
         Statement state(db,"SELECT active_gen,last_success FROM RootState WHERE root_id=?");
         state.bind(1,root);
         if (!state.next() || !(result.generation=state.number(0))) return result;
         result.lastSuccess=state.number(1);
         if (after && after->generation!=result.generation) { after.reset(); result.restarted=true; }
-        Statement node(db,"SELECT node_id,kind FROM Node WHERE root_id=? AND gen=? AND relative_path=?");
+        Statement node(db,compact ? "SELECT node_id,kind,album_count FROM Node WHERE root_id=? AND gen=? AND relative_path=?"
+                                  : "SELECT node_id,kind,0 FROM Node WHERE root_id=? AND gen=? AND relative_path=?");
         node.bind(1,root); node.bind(2,result.generation); node.bind(3,relative.native());
         if (!node.next()) return result;
         result.found=true;
         result.album=node.number(1)!=0;
+        result.total=node.number(2);
+        listAlbum=compact && result.album;
+        if (listAlbum) return result;
         int limit = std::clamp(result.album ? imageLimit : folderLimit,1,256);
         std::string query=result.album ?
-            "SELECT 2,n.relative_path,n.name,0,n.image_id,n.name_rank,n.mtime_utc,NULL FROM ImageEntry n WHERE n.root_id=?1 AND n.gen=?2 AND n.album_id=?3"
-            : R"sql(SELECT n.kind,n.relative_path,n.name,n.image_count,c.image_id,n.name_rank,n.mtime_utc,t.data
+            "SELECT 2,n.relative_path,n.name,0,n.image_id,n.name_rank,n.mtime_utc,NULL,NULL FROM ImageEntry n WHERE n.root_id=?1 AND n.gen=?2 AND n.album_id=?3"
+            : R"sql(SELECT n.kind,n.relative_path,n.name,n.image_count,c.image_id,n.name_rank,n.mtime_utc,t.data,i.relative_path
                FROM Node n LEFT JOIN Cover c ON (c.root_id,c.gen,c.album_id,c.sort_mode)=(n.root_id,n.gen,n.node_id,?6)
+               LEFT JOIN ImageEntry i ON (i.root_id,i.gen,i.image_id)=(c.root_id,c.gen,c.image_id)
                LEFT JOIN Thumbnail t ON (t.root_id,t.gen,t.image_id)=(c.root_id,c.gen,c.image_id)
                WHERE n.root_id=?1 AND n.gen=?2 AND n.parent_id=?3)sql";
         if (after) query+=afterCursor(sort);
@@ -419,9 +491,96 @@ PRAGMA user_version=1;
                 auto const& last=result.entries.back(); result.next=Cursor{result.generation,last.rank,last.modified}; break;
             }
             result.entries.push_back({Kind(list.number(0)),list.wide(1),list.wide(2),list.number(3),
-                                      list.number(4),list.number(5),list.number(6),list.bytes(7)});
+                                      list.number(4),list.number(5),list.number(6),list.bytes(7),list.wide(8)});
         }
         return result;
+    }
+
+    Page Catalog::page(std::string const& rootId,fs::path const& relative,std::optional<Cursor> after,
+                       int folderLimit,int imageLimit,Sort sort,std::stop_token stop) const
+    {
+        bool listAlbum=false;
+        auto result=indexedPage(database(),rootId,relative,after,folderLimit,imageLimit,sort,listAlbum);
+        if (!listAlbum) return result;
+        auto roots=settings().roots;
+        auto root=std::find_if(roots.begin(),roots.end(),[&](auto const& item){ return item.id==rootId; });
+        if (root==roots.end()) return {};
+        auto files=albumFiles(*root,result.generation,relative,sort,stop);
+        result.total=static_cast<Id>(files->entries.size());
+        auto offset=after && !result.restarted ? std::clamp<Id>(after->rank,0,result.total) : 0;
+        auto end=std::min(result.total,offset+std::clamp(imageLimit,1,256));
+        for (Id i=offset;i<end;++i)
+        {
+            auto const& file=files->entries[static_cast<size_t>(i)];
+            result.entries.push_back({Kind::Image,relative/file.name,file.name,0,0,i+1,file.modified,{},{}});
+        }
+        if (end<result.total) result.next=Cursor{result.generation,end,0};
+        return result;
+    }
+
+    Bytes Catalog::loadCover(Root const& root,Id gen,fs::path const& folder,Sort sort,std::stop_token stop) const
+    {
+        checkStop(stop);
+        Connection db(database(),true);
+        Id albumId{};
+        {
+            Statement current(db,R"sql(SELECT n.node_id,t.data FROM RootState r
+                JOIN Node n ON (n.root_id,n.gen)=(r.root_id,r.active_gen)
+                LEFT JOIN Cover c ON (c.root_id,c.gen,c.album_id,c.sort_mode)=(n.root_id,n.gen,n.node_id,?4)
+                LEFT JOIN Thumbnail t ON (t.root_id,t.gen,t.image_id)=(c.root_id,c.gen,c.image_id)
+                WHERE n.root_id=?1 AND n.gen=?2 AND n.relative_path=?3 AND n.kind=1)sql");
+            current.bind(1,root.id); current.bind(2,gen); current.bind(3,folder.native()); current.bind(4,static_cast<int>(sort));
+            if (!current.next()) return {};
+            albumId=current.number(0);
+            auto bytes=current.bytes(1);
+            if (!bytes.empty()) return bytes;
+        }
+        auto files=listSource(root.path/folder,stop);
+        orderPhotos(files,sort);
+        for (auto const& file : files)
+        {
+            checkStop(stop);
+            auto relative=folder/file.name;
+            Bytes bytes;
+            {
+                // Finish this read before decoding or acquiring the writer transaction.
+                Statement cached(db,"SELECT t.data FROM ImageEntry i JOIN Thumbnail t USING(root_id,gen,image_id)"
+                                    " WHERE i.root_id=? AND i.gen=? AND i.relative_path=?");
+                cached.bind(1,root.id); cached.bind(2,gen); cached.bind(3,relative.native());
+                if (cached.next()) bytes=cached.bytes(0);
+            }
+            if (bytes.empty())
+            {
+                auto image=decodeCover(root.path/relative,stop);
+                if (!image.bitmap) continue;
+                bytes=encodeThumbnail(image.bitmap,relative);
+            }
+            checkStop(stop);
+            FileLock settingsLock(m_data/L"settings.lock");
+            requireRegistered(readSettings(m_data),root);
+            Transaction publish(db,true);
+            Statement active(db,"SELECT 1 FROM RootState WHERE root_id=? AND active_gen=?");
+            active.bind(1,root.id); active.bind(2,gen);
+            if (!active.next()) return {};
+            Statement winner(db,"SELECT t.data FROM Cover c JOIN Thumbnail t USING(root_id,gen,image_id)"
+                                " WHERE c.root_id=? AND c.gen=? AND c.album_id=? AND c.sort_mode=?");
+            winner.bind(1,root.id); winner.bind(2,gen); winner.bind(3,albumId); winner.bind(4,static_cast<int>(sort));
+            if (winner.next()) return winner.bytes(0);
+            Statement insert(db,"INSERT OR IGNORE INTO ImageEntry(root_id,gen,image_id,album_id,relative_path,name,mtime_utc,bytes,name_rank)"
+                                " SELECT ?1,?2,coalesce(max(image_id),0)+1,?3,?4,?5,?6,?7,0 FROM ImageEntry WHERE root_id=?1 AND gen=?2");
+            insert.bind(1,root.id); insert.bind(2,gen); insert.bind(3,albumId); insert.bind(4,relative.native());
+            insert.bind(5,file.name); insert.bind(6,file.modified); insert.bind(7,file.size); insert.run();
+            Statement thumb(db,"INSERT OR IGNORE INTO Thumbnail SELECT root_id,gen,image_id,?4 FROM ImageEntry"
+                               " WHERE root_id=?1 AND gen=?2 AND relative_path=?3");
+            thumb.bind(1,root.id); thumb.bind(2,gen); thumb.bind(3,relative.native()); thumb.bind(4,bytes); thumb.run();
+            Statement cover(db,"INSERT OR IGNORE INTO Cover SELECT root_id,gen,album_id,?4,image_id FROM ImageEntry"
+                               " WHERE root_id=?1 AND gen=?2 AND relative_path=?3");
+            cover.bind(1,root.id); cover.bind(2,gen); cover.bind(3,relative.native()); cover.bind(4,static_cast<int>(sort)); cover.run();
+            checkStop(stop);
+            publish.commit();
+            return bytes;
+        }
+        return {};
     }
 
     Bytes Catalog::thumbnail(std::string const& root, Id gen, Id imageId) const

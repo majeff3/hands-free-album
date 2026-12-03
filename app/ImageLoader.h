@@ -15,5 +15,6 @@ namespace album
     double decodeScale(Size original, Size targetPixels);
     // Blocking WinRT I/O and codec work. Call from a background MTA.
     DecodedPhoto decodePhoto(std::filesystem::path const& path, Size targetPixels, std::stop_token stop = {});
+    DecodedPhoto decodeThumbnail(std::filesystem::path const& path, std::stop_token stop = {});
     winrt::hstring describeImageError(winrt::hresult_error const& error);
 }

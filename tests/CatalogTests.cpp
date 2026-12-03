@@ -12,6 +12,59 @@ using namespace album;
 void require(bool,char const*);
 void recoveryTests(Catalog const& lib,fs::path const& data,Root const& a,Root const& b);
 
+static Id countRows(Catalog const& lib,char const* query)
+{
+    sql::Connection db(lib.database(),false);
+    sql::Statement count(db,query);
+    require(count.next(),"missing SQL count");
+    return count.number(0);
+}
+
+static void lazyCoverTests(fs::path const& fixture)
+{
+    auto data=fixture/L"lazy-data", source=fixture/L"lazy-source", folder=source/L"nested"/L"album";
+    fs::create_directories(folder);
+    for (int i=1;i<=80;++i) fs::copy_file(fixture/L"F-VIEW/Alpha.png",folder/(std::to_wstring(i)+L".png"));
+    std::ofstream(folder/L"0.png")<<"invalid image";
+    Catalog lib(data); lib.initialize();
+    auto root=lib.add(source);
+    auto opens=SourceCounters::originals.load();
+    auto gen=lib.rebuild(root);
+    require(SourceCounters::originals==opens+1 && countRows(lib,"SELECT count(*) FROM ImageEntry")==1 &&
+            countRows(lib,"SELECT count(*) FROM Thumbnail")==1,"import decoded or indexed non-cover images");
+    auto dirs=SourceCounters::directories.load();
+    auto group=lib.page(root.id,L"nested");
+    require(lib.page(root.id,{}).total==1 && group.total==1 && group.entries.at(0).coverPath.filename()==L"80.png" &&
+            !group.entries[0].cover.empty() && SourceCounters::directories==dirs,"hot hierarchy or cover");
+    auto album=fs::path(L"nested")/L"album";
+    auto first=lib.page(root.id,album,{},12,10);
+    auto second=lib.page(root.id,album,first.next,12,10);
+    require(first.total==81 && first.entries.front().name==L"80.png" && second.entries.front().name==L"70.png" &&
+            SourceCounters::directories==dirs+1 && SourceCounters::originals==opens+1,"album metadata was decoded or enumerated per page");
+    require(countRows(lib,"SELECT count(*) FROM ImageEntry")==1,"browsing persisted individual photos");
+    auto alt=lib.page(root.id,L"nested",{},12,50,Sort::NameAsc);
+    require(alt.entries[0].cover.empty(),"unused cover was eagerly materialised");
+    auto bytes=lib.loadCover(root,gen,album,Sort::NameAsc);
+    auto cached=lib.page(root.id,L"nested",{},12,50,Sort::NameAsc);
+    require(!bytes.empty() && cached.entries[0].cover==bytes && cached.entries[0].coverPath.filename()==L"1.png" &&
+            SourceCounters::originals==opens+3 && countRows(lib,"SELECT count(*) FROM ImageEntry")==2,"lazy fallback or retained non-covers");
+    auto beforeCacheHit=SourceCounters::directories.load();
+    require(lib.loadCover(root,gen,album,Sort::NameAsc)==bytes && SourceCounters::directories==beforeCacheHit,
+            "reading a materialised cover enumerated the source again");
+    std::stop_source canceled; canceled.request_stop();
+    bool aborted=false;
+    try { lib.page(root.id,album,{},12,10,Sort::DateAsc,canceled.get_token()); } catch(winrt::hresult_canceled const&) { aborted=true; }
+    require(aborted && SourceCounters::originals==opens+3,"canceled album navigation opened an image");
+    lib.setSort(Sort::NameAsc);
+    lib.rebuild(root);
+    auto afterRefresh=SourceCounters::directories.load();
+    require(lib.page(root.id,L"nested",{},12,50,Sort::NameAsc).entries.front().coverPath.filename()==L"1.png" &&
+            countRows(lib,"SELECT count(*) FROM ImageEntry")==1 && countRows(lib,"SELECT count(*) FROM Cover")==1 &&
+            lib.loadCover(root,gen,album,Sort::DateAsc).empty() && SourceCounters::directories==afterRefresh,
+            "refresh retained obsolete covers or allowed a stale thumbnail request to read the source");
+    std::cout<<"PASS cover-only import, subtree count, one album listing, cold sort, corrupt first cover and cancellation\n";
+}
+
 void catalogTests(fs::path const& input)
 {
     auto run = winrt::Windows::Foundation::GuidHelper::CreateNewGuid();
@@ -53,7 +106,7 @@ void catalogTests(fs::path const& input)
     std::vector<std::wstring> expected{L"P10.jpg",L"P4.jpg",L"P3.jpg",L"P2.jpg",L"P1.jpg"};
     std::vector<std::wstring> groupNames{L"卷10",L"卷4",L"卷3",L"卷2",L"卷1"};
     for (size_t i=0;i<expected.size();++i) require(images.entries[i].name==expected[i]&&groups.entries[i].name==groupNames[i],"natural order");
-    require(groups.entries[2].imageId==images.entries.front().imageId&&!groups.entries[2].cover.empty(),"cached cover");
+    require(groups.entries[2].coverPath==images.entries.front().relative&&!groups.entries[2].cover.empty(),"cached cover");
     require(nameLess(L"P02.jpg",L"P2.jpg") && nameLess(L"A2",L"A1000000000000000000000000000000"),"numeric tie/large digit run");
     fs::copy_file(folder/L"P2.jpg",folder/L"P02.jpg");
     auto inner=a.path/L"行程/卷5/冬"; fs::create_directories(inner); fs::copy_file(fixture/L"F-VIEW/Alpha.png",inner/L"Only.png"); lib.rebuild(a);
@@ -76,7 +129,7 @@ void catalogTests(fs::path const& input)
     auto updated=lib.page(a.id,L"行程\\卷3",first.next,12,2);
     require(updated.restarted && updated.entries[0].name==L"P20.jpg" && updated.entries[1].name==L"P12.jpg","refresh and restart stale cursor");
     auto after=lib.page(a.id,L"行程"); auto album=std::find_if(after.entries.begin(),after.entries.end(),[](auto const& r){return r.name==L"卷3";});
-    require(album!=after.entries.end() && album->imageId==updated.entries[0].imageId,"updated cover");
+    require(album!=after.entries.end() && album->coverPath==updated.entries[0].relative,"updated cover");
     for(auto const& item:fs::directory_iterator(folder)) if(item.is_regular_file()) fs::remove(item.path());
     lib.rebuild(a); require(!lib.page(a.id,L"行程\\卷3").found,"empty album not pruned");
     std::cout<<"PASS T2-06 rename/add/remove, cover replacement and empty album pruning\n";
@@ -101,6 +154,7 @@ void catalogTests(fs::path const& input)
     { std::ofstream corrupt(lib.database(),std::ios::binary|std::ios::trunc); corrupt<<"damaged test database"; }
     require(lib.initialize().roots.size()==settings.roots.size() && lib.generation(b.id)>0 && lib.page(b.id,L"行程\\卷3").entries.size()==1,"corrupt database recovery");
     std::cout<<"PASS T2-09 corrupt database reconstructed from saved roots\n";
+    lazyCoverTests(fixture);
 }
 
 int buildPerformanceCatalog(fs::path const& data,fs::path const& source,int version)
@@ -116,10 +170,12 @@ int buildPerformanceCatalog(fs::path const& data,fs::path const& source,int vers
 int reportPlans(fs::path const& path)
 {
     sql::Connection db(path,false);
+    sql::Statement schema(db,"PRAGMA user_version"); schema.next();
     std::cout << "SQLite " << sqlite3_libversion() << "\n";
     for (auto query : {
         "SELECT n.relative_path,t.data FROM Node n LEFT JOIN Cover c ON (c.root_id,c.gen,c.album_id,c.sort_mode)=(n.root_id,n.gen,n.node_id,0) LEFT JOIN Thumbnail t ON (t.root_id,t.gen,t.image_id)=(c.root_id,c.gen,c.image_id) WHERE n.root_id=? AND n.gen=? AND n.parent_id=? AND n.name_rank<? ORDER BY n.name_rank DESC LIMIT 13",
-        "SELECT relative_path FROM ImageEntry WHERE root_id=? AND gen=? AND album_id=? AND name_rank<? ORDER BY name_rank DESC LIMIT 51",
+        schema.number(0)>=3 ? "SELECT node_id,kind,album_count FROM Node WHERE root_id=? AND gen=? AND relative_path=?"
+                            : "SELECT relative_path FROM ImageEntry WHERE root_id=? AND gen=? AND album_id=? AND name_rank<? ORDER BY name_rank DESC LIMIT 51",
         "SELECT data FROM Thumbnail WHERE root_id=? AND gen=? AND image_id=?" })
     {
         std::string explain = std::string("EXPLAIN QUERY PLAN ") + query;
