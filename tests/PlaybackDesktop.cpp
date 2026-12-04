@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "MainWindow.xaml.h"
+#include "Database.h"
 #include "FileLock.h"
 #include "DesktopEnvironment.h"
 #include <winrt/Windows.System.h>
@@ -202,6 +203,56 @@ namespace winrt::HandsFreeAlbum::implementation
         check(passed,"shortcut navigation regression; see navigation-review.csv");
     }
 
+    IAsyncAction MainWindow::VerifyCoverHandoff(album::Root cold,fs::path warmPath)
+    {
+        apartment_context ui;
+        co_await resume_background();
+        auto warm=m_catalog->add(warmPath);
+        auto gen=m_catalog->rebuild(warm);
+        auto folder=fs::path(L"行程")/L"卷3";
+        check(!m_catalog->loadCover(warm,gen,folder,album::Sort::NameAsc).empty(),"warm review cover missing");
+        co_await ui;
+        ShowLibrary(true);
+        Navigate(std::nullopt);
+        auto savedSort=m_settings.sort;
+        SortBox().SelectedIndex(static_cast<int>(album::Sort::NameAsc));
+        co_await waitUntil([this]{return !m_savingSort && m_settings.sort==album::Sort::NameAsc;});
+
+        bool coverReady=false, albumReady=false;
+        auto visible=[this]{return Tiles().IsEnabled() && m_thumbnails.size()==1 && m_thumbnails.front().image.Source();};
+        auto waitForVisible=[&]()->IAsyncOperation<bool> {
+            auto end=Clock::now()+2s;
+            co_await waitUntil([&]{return visible() || Clock::now()>=end;});
+            co_return visible();
+        };
+        {
+            // Hold a real SQLite writer until the old page is waiting to publish its first cover.
+            album::sql::Connection db(m_catalog->database(),true);
+            album::sql::Transaction writer(db,true);
+            auto before=album::SourceCounters::coverWriteAttempts.load();
+            Navigate(cold,L"行程");
+            co_await waitUntil([&]{return album::SourceCounters::coverWriteAttempts>before;});
+            Navigate(cold);
+            co_await waitUntil([this]{return Tiles().IsEnabled();});
+            before=album::SourceCounters::coverWriteAttempts.load();
+            Navigate(cold,L"行程");
+            co_await waitUntil([&]{return album::SourceCounters::coverWriteAttempts>before;});
+            Navigate(warm,L"行程");
+            coverReady=co_await waitForVisible();
+            Navigate(warm,folder);
+            albumReady=co_await waitForVisible();
+        }
+        co_await waitUntil([&]{return visible() && m_thumbnailJobs==0;});
+        Navigate(std::nullopt);
+        SortBox().SelectedIndex(static_cast<int>(savedSort));
+        co_await waitUntil([&]{return !m_savingSort && m_settings.sort==savedSort;});
+        co_await resume_background();
+        m_catalog->remove(warm.id);
+        co_await ui;
+        check(coverReady,"cached cover on the new page waited for a cancelled writer on the previous page");
+        check(albumReady,"opening a different album waited for the old cover writer");
+    }
+
     IAsyncAction MainWindow::VerifyDesktopPlayback(fs::path fixture,fs::path output)
     {
         auto life=get_strong();
@@ -235,6 +286,7 @@ namespace winrt::HandsFreeAlbum::implementation
         fs::create_directory(output/L"frames");
         co_await ui;
         m_settings=immutable;
+        co_await VerifyCoverHandoff(root,fixture/L"F-LIB/乙");
         co_await VerifyShortcutNavigation(root,output);
         auto open=[this](fs::path path)->IAsyncAction {
             if (m_inLibrary) ShowLibrary(false);

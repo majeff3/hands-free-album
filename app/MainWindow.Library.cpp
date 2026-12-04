@@ -275,9 +275,13 @@ namespace winrt::HandsFreeAlbum::implementation
         int end=std::min(static_cast<int>(m_thumbnails.size())-1,last+neighbours);
         if (m_loadingThumb)
         {
-            if (*m_loadingThumb<begin || *m_loadingThumb>end) m_thumbStop.request_stop();
-            return;
+            if (!m_thumbStop.stop_requested() && *m_loadingThumb>=begin && *m_loadingThumb<=end) return;
+            m_thumbStop.request_stop();
+            m_loadingThumb.reset();
         }
+        // A cancelled filesystem read or cache write can take time to return.
+        // Allow one replacement to serve the viewport while bounding outstanding work.
+        if (m_thumbnailJobs>=2) return;
         std::optional<int> nearest;
         for (int i=begin;i<=end;++i)
         {
@@ -292,6 +296,7 @@ namespace winrt::HandsFreeAlbum::implementation
 #endif
             m_loadingThumb=nearest;
             m_thumbStop=std::stop_source{};
+            ++m_thumbnailJobs;
             LoadThumb(*nearest,m_navigation,m_thumbStop.get_token());
         }
     }
@@ -346,7 +351,8 @@ namespace winrt::HandsFreeAlbum::implementation
         {
             if (!m_closed && revision==m_navigation && !stop.stop_requested()) m_thumbnails[index].finished=true;
         }
-        m_loadingThumb.reset();
+        if (m_thumbStop.get_token()==stop) m_loadingThumb.reset();
+        --m_thumbnailJobs;
         if (!m_closed) DispatcherQueue().TryEnqueue([weak=get_weak()] { if (auto self=weak.get()) self->ScheduleThumbnails(); });
     }
 

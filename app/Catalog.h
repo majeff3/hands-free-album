@@ -57,7 +57,12 @@ namespace album
         fs::path coverPath;
     };
 
-    struct Cursor { Id generation{}, rank{}, modified{}; };
+    struct AlbumFiles;
+    struct Cursor
+    {
+        Id generation{}, rank{}, modified{};
+        std::shared_ptr<AlbumFiles const> files;
+    };
 
     struct Page
     {
@@ -74,9 +79,21 @@ namespace album
         Id modified{}, size{};
     };
 
+    struct AlbumFiles
+    {
+        Root root;
+        Id generation{}, albumId{};
+        fs::path directory;
+        Sort sort;
+        std::vector<SourceEntry> entries;
+    };
+
     struct SourceCounters
     {
         inline static std::atomic<unsigned long long> directories{}, originals{}, fullImages{};
+#ifdef ALBUM_DESKTOP_TESTS
+        inline static std::atomic<unsigned long long> coverWriteAttempts{};
+#endif
     };
 
     bool nameLess(std::wstring_view left, std::wstring_view right);
@@ -92,7 +109,7 @@ namespace album
     public:
         explicit Catalog(fs::path data) : m_data(std::move(data)) {}
         Settings initialize(int schemaVersion = 3, std::function<void()> const& beforeUpgradeCommit = {}) const;
-        Settings settings() const;
+        Settings settings(std::stop_token stop = {}) const;
         Root add(fs::path const& path) const;
         void remove(std::string const& id) const;
         void setSort(Sort sort) const;
@@ -107,16 +124,9 @@ namespace album
         Bytes thumbnail(std::string const& root, Id gen, Id imageId) const;
         fs::path database() const { return m_data / L"library.sqlite3"; }
     private:
-        struct AlbumFiles
-        {
-            std::string root;
-            Id generation;
-            fs::path directory;
-            Sort sort;
-            std::vector<SourceEntry> entries;
-        };
-        std::shared_ptr<AlbumFiles const> albumFiles(Root const& root, Id gen, fs::path const& folder,
-                                                   Sort sort, std::stop_token stop = {}) const;
+        std::shared_ptr<AlbumFiles const> albumFiles(Root const& root, Id gen, Id albumId, fs::path const& folder,
+                                                   Sort sort, std::stop_token stop = {},
+                                                   std::shared_ptr<AlbumFiles const> retained = {}) const;
         mutable std::mutex m_filesMutex;
         mutable std::shared_ptr<AlbumFiles const> m_files;
         fs::path m_data;

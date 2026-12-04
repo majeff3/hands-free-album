@@ -47,6 +47,32 @@ namespace
                 "opening an indexed catalog waited for the scanner writer");
     }
 
+    void verifyCancelledSettingsRead(Catalog const& lib,fs::path const& data,Root const& root)
+    {
+        std::stop_source canceled;
+        std::promise<void> started;
+        std::future<bool> reader;
+        std::future_status status;
+        auto dirs=SourceCounters::directories.load();
+        {
+            FileLock held(data/L"settings.lock");
+            reader=std::async(std::launch::async,[&] {
+                winrt::init_apartment();
+                struct LeaveApartment { ~LeaveApartment() { winrt::uninit_apartment(); } } apartment;
+                started.set_value();
+                try { lib.page(root.id,fs::path(L"行程")/L"卷3",{},12,50,Sort::NameDesc,canceled.get_token()); }
+                catch (winrt::hresult_canceled const&) { return true; }
+                return false;
+            });
+            started.get_future().wait();
+            require(reader.wait_for(std::chrono::milliseconds(60))==std::future_status::timeout,"settings lock fixture did not block the reader");
+            canceled.request_stop();
+            status=reader.wait_for(std::chrono::seconds(2));
+        }
+        require(reader.get() && status==std::future_status::ready && SourceCounters::directories==dirs,
+                "cancelled album page waited for settings or enumerated the source");
+    }
+
     void verifyMovedRoot(Catalog const& lib,fs::path const& data)
     {
         auto oldPath=data/L"original-name", newPath=data/L"new-name";
@@ -122,6 +148,7 @@ void recoveryTests(Catalog const& lib,fs::path const& data,Root const& a,Root co
 {
     auto previous=lib.generation(a.id);
     verifyConcurrentOpen(lib,data,a);
+    verifyCancelledSettingsRead(lib,data,b);
     verifyMovedRoot(lib,data);
     std::cout<<"PASS review: hot reopen during an active write and renamed root during publish\n";
     interruptWorker(data,a);

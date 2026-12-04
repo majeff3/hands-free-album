@@ -50,18 +50,23 @@ namespace album
         }
     }
 
-    std::shared_ptr<Catalog::AlbumFiles const> Catalog::albumFiles(Root const& root,Id gen,fs::path const& folder,
-                                                                  Sort sort,std::stop_token stop) const
+    std::shared_ptr<AlbumFiles const> Catalog::albumFiles(Root const& root,Id gen,Id albumId,fs::path const& folder,
+        Sort sort,std::stop_token stop,std::shared_ptr<AlbumFiles const> retained) const
     {
-        auto directory=root.path/folder;
+        if (stop.stop_requested()) throw winrt::hresult_canceled();
+        auto matches=[&](std::shared_ptr<AlbumFiles const> const& files) {
+            return files && files->root.id==root.id && files->root.path==root.path &&
+                   files->generation==gen && files->albumId==albumId && files->sort==sort;
+        };
         {
             std::lock_guard lock(m_filesMutex);
-            if (m_files && m_files->root==root.id && m_files->generation==gen && m_files->sort==sort &&
-                samePath(m_files->directory,directory)) return m_files;
+            if (matches(retained)) m_files=std::move(retained);
+            if (matches(m_files)) return m_files;
         }
+        auto directory=root.path/folder;
         auto entries=listSource(directory,stop);
         orderPhotos(entries,sort);
-        auto files=std::make_shared<AlbumFiles>(AlbumFiles{root.id,gen,std::move(directory),sort,std::move(entries)});
+        auto files=std::make_shared<AlbumFiles>(AlbumFiles{root,gen,albumId,std::move(directory),sort,std::move(entries)});
         std::lock_guard lock(m_filesMutex);
         if (stop.stop_requested()) throw winrt::hresult_canceled();
         m_files=files;
@@ -78,7 +83,7 @@ namespace album
             return a.path.native().size()>b.path.native().size();
         });
         std::optional<Root> indexedRoot;
-        Id indexedGeneration{};
+        Id indexedGeneration{}, indexedAlbum{};
         {
             sql::Connection db(database(),false);
             db.check(sqlite3_create_collation(db.handle,"windows_path",SQLITE_UTF16,nullptr,
@@ -104,6 +109,7 @@ namespace album
                 {
                     indexedRoot=root;
                     indexedGeneration=gen;
+                    indexedAlbum=album;
                     break;
                 }
                 std::string query="SELECT n.relative_path FROM ImageEntry n WHERE n.root_id=? AND n.gen=? AND n.album_id=? ORDER BY ";
@@ -118,7 +124,7 @@ namespace album
         if (indexedRoot)
         {
             auto folder=underRoot(path,indexedRoot->path).parent_path();
-            auto files=albumFiles(*indexedRoot,indexedGeneration,folder,sort);
+            auto files=albumFiles(*indexedRoot,indexedGeneration,indexedAlbum,folder,sort);
             std::vector<fs::path> paths;
             paths.reserve(files->entries.size());
             bool present=false;

@@ -1,0 +1,43 @@
+Windows 11 x64; Release
+0.5.0.0 c19edf7 (regression cases against the original implementation)
+FAIL resume the same album page after another album evicted the cache
+FAIL restart an offset from a different album
+FAIL restart an offset from a different sort
+FAIL cancel a cached album read
+FAIL decode and persist a changed cover file when a new sort selects it
+FAIL skip a formerly valid cover that is now corrupt
+FAIL discard a cold cover request for a relocated root before source I/O
+ERROR cached cover on the new page waited for a cancelled writer on the previous page
+
+0.5.1.0 (original and new checks)
+ok resume the same album page after another album evicted the cache
+ok restart an offset from a different album
+ok restart an offset from a different sort
+ok cancel a cached album read
+ok reuse an unchanged cover across sorts without reopening it
+ok decode and persist a changed cover file when a new sort selects it
+ok skip a formerly valid cover that is now corrupt
+ok discard a cold cover request for a relocated root before source I/O
+ok restart a retained page after its root changes location
+PASS cancelled settings read completed while the settings lock remained held
+22 native test groups passed
+PASS desktop playback cases
+PASS new cached cover and album thumbnail while the SQLite writer remained held across two cancellations
+
+Fresh import. F-PERF
+Published gen=1 in 2.52132 s; original opens=100 directories=101 db bytes=3096576
+Fresh import. User library
+Published gen=1 in 8.65568 s; original opens=66 directories=111 db bytes=3153920
+real: schema=3, albums=66, source_files=12134, indexed_images=66, thumbnails=66, cover_mappings=66, unreferenced_images=0, foreign_key_errors=0, integrity=ok
+upgrade-v2: schema=3, albums=100, source_files=10000, indexed_images=212, thumbnails=212, cover_mappings=400, unreferenced_images=0, foreign_key_errors=0, integrity=ok
+
+real-scroll
+album_files,list_ms,first_thumbnail_index,source_directories,thumbnail_opens,full_image_opens
+1494,52.532,12,1,28,0
+
+upgraded-scroll
+album_files,list_ms,first_thumbnail_index,source_directories,thumbnail_opens,full_image_opens
+100,48.1178,12,1,28,0
+
+MSIX 0.5.1.0 x64: CRC OK, packaged and Release executables match
+SHA-256 f4e35edf96048044d2a5bba27e47397903d07a3ac6191be16165a6b6d7641f30

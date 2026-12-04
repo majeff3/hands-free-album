@@ -6,6 +6,8 @@
 
 namespace album::sql
 {
+    inline constexpr int busyTimeoutMs=15000;
+
     struct Error : std::runtime_error
     {
         Error(int result, char const* message) : std::runtime_error(message), code(result) {}
@@ -26,7 +28,7 @@ namespace album::sql
                 sqlite3_close(handle);
                 throw error;
             }
-            sqlite3_busy_timeout(handle, 15000);
+            sqlite3_busy_timeout(handle, busyTimeoutMs);
             if (write) exec("PRAGMA foreign_keys=ON");
         }
         Connection(Connection const&) = delete;

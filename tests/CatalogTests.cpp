@@ -65,6 +65,83 @@ static void lazyCoverTests(fs::path const& fixture)
     std::cout<<"PASS cover-only import, subtree count, one album listing, cold sort, corrupt first cover and cancellation\n";
 }
 
+static void reviewLazyReads(fs::path const& fixture)
+{
+    auto source=fixture/L"review-source", book=source/L"book", other=source/L"other";
+    auto covers=fs::path(L"covers")/L"set";
+    auto coverDir=source/covers, picture=fixture/L"F-VIEW/Alpha.png";
+    fs::create_directories(book);
+    fs::create_directories(other);
+    fs::create_directories(coverDir);
+    for (auto name : {L"1.png",L"2.png",L"3.png"}) fs::copy_file(picture,book/name);
+    fs::copy_file(picture,other/L"only.png");
+    fs::copy_file(picture,coverDir/L"1.png");
+    fs::copy_file(picture,coverDir/L"2.png");
+    auto referenceTime=fs::last_write_time(coverDir/L"1.png");
+    Catalog lib(fixture/L"review-data");
+    lib.initialize();
+    auto root=lib.add(source);
+    auto gen=lib.rebuild(root);
+    bool passed=true;
+    auto observe=[&](bool ok,char const* label) {
+        std::cout<<"  "<<(ok ? "ok " : "FAIL ")<<label<<"\n";
+        passed=passed && ok;
+    };
+
+    auto first=lib.page(root.id,L"book",{},12,1);
+    require(first.next && first.entries.at(0).name==L"3.png","review fixture first page");
+    lib.page(root.id,L"other");
+    fs::copy_file(picture,book/L"4.png");
+    auto dirs=SourceCounters::directories.load();
+    auto next=lib.page(root.id,L"book",first.next,12,1);
+    observe(next.entries.at(0).name==L"2.png" && next.total==3 && SourceCounters::directories==dirs,
+            "resume the same album page after another album evicted the cache");
+    auto wrongAlbum=lib.page(root.id,L"other",first.next,12,1);
+    observe(wrongAlbum.restarted && wrongAlbum.entries.size()==1,"restart an offset from a different album");
+    auto ascending=lib.page(root.id,L"book",first.next,12,1,Sort::NameAsc);
+    observe(ascending.restarted && ascending.entries.at(0).name==L"1.png","restart an offset from a different sort");
+    std::stop_source canceled;
+    canceled.request_stop();
+    bool stopped=false;
+    try { lib.page(root.id,L"book",{},12,1,Sort::NameAsc,canceled.get_token()); }
+    catch (winrt::hresult_canceled const&) { stopped=true; }
+    observe(stopped,"cancel a cached album read");
+
+    auto cover=[&](Sort mode) { return lib.page(root.id,L"covers",{},12,50,mode).entries.at(0); };
+    auto original=cover(Sort::NameDesc);
+    auto sameCoverOpens=SourceCounters::originals.load();
+    auto reused=lib.loadCover(root,gen,L"other",Sort::NameAsc);
+    observe(!reused.empty() && SourceCounters::originals==sameCoverOpens,"reuse an unchanged cover across sorts without reopening it");
+    fs::copy_file(fixture/L"F-LIB/甲/行程/卷1/Only.png",coverDir/L"2.png",fs::copy_options::overwrite_existing);
+    fs::last_write_time(coverDir/L"2.png",referenceTime-std::chrono::hours(1));
+    auto opens=SourceCounters::originals.load();
+    auto replacement=lib.loadCover(root,gen,covers,Sort::DateAsc);
+    observe(!replacement.empty() && replacement!=original.cover && cover(Sort::DateAsc).cover==replacement &&
+            cover(Sort::NameDesc).cover==replacement &&
+            cover(Sort::DateAsc).coverPath==original.coverPath && SourceCounters::originals==opens+1,
+            "decode and persist a changed cover file when a new sort selects it");
+    std::ofstream(coverDir/L"2.png",std::ios::binary|std::ios::trunc)<<"broken";
+    fs::last_write_time(coverDir/L"2.png",referenceTime+std::chrono::hours(1));
+    lib.loadCover(root,gen,covers,Sort::DateDesc);
+    observe(cover(Sort::DateDesc).coverPath==covers/L"1.png","skip a formerly valid cover that is now corrupt");
+
+    auto moved=fixture/L"review-moved";
+    fs::rename(source,moved);
+    auto relocated=lib.add(moved);
+    require(relocated.id==root.id,"review root identity changed on rename");
+    fs::create_directories(book);
+    fs::copy_file(picture,book/L"old-location.png");
+    dirs=SourceCounters::directories.load();
+    bool stale=false;
+    try { lib.loadCover(root,gen,L"book",Sort::NameAsc); }
+    catch (winrt::hresult_canceled const&) { stale=true; }
+    observe(stale && SourceCounters::directories==dirs,"discard a cold cover request for a relocated root before source I/O");
+    auto movedPage=lib.page(relocated.id,L"book",first.next,12,1);
+    observe(movedPage.restarted && movedPage.entries.at(0).name==L"4.png","restart a retained page after its root changes location");
+    require(passed,"lazy catalog review regression");
+    std::cout<<"PASS album page snapshots, changed and corrupt covers, and relocated roots\n";
+}
+
 void catalogTests(fs::path const& input)
 {
     auto run = winrt::Windows::Foundation::GuidHelper::CreateNewGuid();
@@ -155,6 +232,7 @@ void catalogTests(fs::path const& input)
     require(lib.initialize().roots.size()==settings.roots.size() && lib.generation(b.id)>0 && lib.page(b.id,L"行程\\卷3").entries.size()==1,"corrupt database recovery");
     std::cout<<"PASS T2-09 corrupt database reconstructed from saved roots\n";
     lazyCoverTests(fixture);
+    reviewLazyReads(fixture);
 }
 
 int buildPerformanceCatalog(fs::path const& data,fs::path const& source,int version)

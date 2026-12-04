@@ -31,7 +31,7 @@ $package = Get-ChildItem build\packages-out -Recurse -Filter *.msix |
 
 進入相冊才列出該冊的圖片檔名。縮圖從可見範圍中央向兩側逐張顯示，再預讀前後各最多四張。捲動會更新優先順序，翻頁或離開會取消舊工作。點圖才開啟大圖。
 
-原圖有變動時按「重新整理」，新索引完成前仍可翻閱上一次的版本。根資料夾在同一個 NTFS 磁碟區改名或移動後，按「加入資料夾」選取新位置，即可沿用既有索引。「移除入口」解除該根目錄的登記。設定與索引儲存在目前使用者的本機應用資料目錄中。
+原圖有變動時按「重新整理」，新索引完成前仍可翻閱上一次的版本。首次切到其他排序時，程式會以檔案大小與修改時間檢查能否共用封面。如果替換圖片時保留這兩項資料，也可按「重新整理」更新封面。根資料夾在同一個 NTFS 磁碟區改名或移動後，按「加入資料夾」選取新位置，即可沿用既有索引。「移除入口」解除該根目錄的登記。設定與索引儲存在目前使用者的本機應用資料目錄中。
 
 ## 自動播放
 
@@ -47,6 +47,6 @@ $package = Get-ChildItem build\packages-out -Recurse -Filter *.msix |
 .\scripts\Test.ps1
 ```
 
-建置產物與產生的資料位於 `build\`。驗收記錄包含新舊版本的萬圖匯入對照、大型相冊的捲動讀取數，以及播放時長與視窗錄影。[測試計劃](docs/test/test-plan.md) · [0.5.0.0 大型相冊匯入與按需載入](docs/acceptance/phase-2-library.md#大型相冊匯入與按需載入) · [0.4.1.0 快捷鍵審查](docs/acceptance/phase-3-playback.md#快捷鍵審查回歸) · [0.4.0.0 快捷鍵驗收](docs/acceptance/phase-3-playback.md#快捷鍵驗收) · [0.3.1.0 審查與回歸](docs/acceptance/review-0.3.1.md) · [0.3.0.0 驗收記錄](docs/acceptance/phase-3-playback.md#2026-11-25-實測記錄)
+建置產物與產生的資料位於 `build\`。驗收記錄包含新舊版本的萬圖匯入對照、大型相冊的捲動讀取數，以及播放時長與視窗錄影。[測試計劃](docs/test/test-plan.md) · [0.5.1.0 大型相冊審查回歸](docs/acceptance/phase-2-library.md#大型相冊審查回歸) · [0.5.0.0 大型相冊匯入與按需載入](docs/acceptance/phase-2-library.md#大型相冊匯入與按需載入) · [0.4.1.0 快捷鍵審查](docs/acceptance/phase-3-playback.md#快捷鍵審查回歸) · [0.4.0.0 快捷鍵驗收](docs/acceptance/phase-3-playback.md#快捷鍵驗收) · [0.3.1.0 審查與回歸](docs/acceptance/review-0.3.1.md) · [0.3.0.0 驗收記錄](docs/acceptance/phase-3-playback.md#2026-11-25-實測記錄)
 
 桌面驗證使用 `scripts/Build.ps1 -DesktopTests`。對已建好的大型測試庫執行 `scripts/Test-Desktop.ps1 -Data <測試庫> -OutputDirectory <新目錄> -Sort 0`，模式 0 到 3 對應上述選單的四個位置。以 `scripts/Test-Playback.ps1 -Data <測試庫副本> -OutputDirectory <新目錄>` 記錄三組實際時長。另加 `-Fixture <小型資料集>` 並指定獨立的 `-Data`，可重現四種排序、跳圖、慢圖與視窗調整的畫面。

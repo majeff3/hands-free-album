@@ -6,7 +6,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <algorithm>
-#include <limits>
+#include <chrono>
 #include <memory>
 
 using namespace winrt;
@@ -336,9 +336,9 @@ PRAGMA user_version=1;
         }
     }
 
-    Settings Catalog::settings() const
+    Settings Catalog::settings(std::stop_token stop) const
     {
-        FileLock lock(m_data/L"settings.lock");
+        FileLock lock(m_data/L"settings.lock",stop);
         return readSettings(m_data);
     }
 
@@ -445,7 +445,7 @@ PRAGMA user_version=1;
     }
 
     static Page indexedPage(fs::path const& database,std::string const& root,fs::path const& relative,
-                            std::optional<Cursor> after,int folderLimit,int imageLimit,Sort sort,bool& listAlbum)
+                            std::optional<Cursor> after,int folderLimit,int imageLimit,Sort sort,Id& sourceAlbum)
     {
         Connection db(database,false);
         Transaction read(db,false);
@@ -463,8 +463,8 @@ PRAGMA user_version=1;
         result.found=true;
         result.album=node.number(1)!=0;
         result.total=node.number(2);
-        listAlbum=compact && result.album;
-        if (listAlbum) return result;
+        if (compact && result.album) { sourceAlbum=node.number(0); return result; }
+        if (after && after->files) { after.reset(); result.restarted=true; }
         int limit = std::clamp(result.album ? imageLimit : folderLimit,1,256);
         std::string query=result.album ?
             "SELECT 2,n.relative_path,n.name,0,n.image_id,n.name_rank,n.mtime_utc,NULL,NULL FROM ImageEntry n WHERE n.root_id=?1 AND n.gen=?2 AND n.album_id=?3"
@@ -499,13 +499,15 @@ PRAGMA user_version=1;
     Page Catalog::page(std::string const& rootId,fs::path const& relative,std::optional<Cursor> after,
                        int folderLimit,int imageLimit,Sort sort,std::stop_token stop) const
     {
-        bool listAlbum=false;
-        auto result=indexedPage(database(),rootId,relative,after,folderLimit,imageLimit,sort,listAlbum);
-        if (!listAlbum) return result;
-        auto roots=settings().roots;
+        checkStop(stop);
+        Id sourceAlbum{};
+        auto result=indexedPage(database(),rootId,relative,after,folderLimit,imageLimit,sort,sourceAlbum);
+        if (!sourceAlbum) return result;
+        auto roots=settings(stop).roots;
         auto root=std::find_if(roots.begin(),roots.end(),[&](auto const& item){ return item.id==rootId; });
         if (root==roots.end()) return {};
-        auto files=albumFiles(*root,result.generation,relative,sort,stop);
+        auto files=albumFiles(*root,result.generation,sourceAlbum,relative,sort,stop,after ? after->files : nullptr);
+        if (after && after->files!=files) result.restarted=true;
         result.total=static_cast<Id>(files->entries.size());
         auto offset=after && !result.restarted ? std::clamp<Id>(after->rank,0,result.total) : 0;
         auto end=std::min(result.total,offset+std::clamp(imageLimit,1,256));
@@ -514,7 +516,7 @@ PRAGMA user_version=1;
             auto const& file=files->entries[static_cast<size_t>(i)];
             result.entries.push_back({Kind::Image,relative/file.name,file.name,0,0,i+1,file.modified,{},{}});
         }
-        if (end<result.total) result.next=Cursor{result.generation,end,0};
+        if (end<result.total) result.next=Cursor{result.generation,end,0,std::move(files)};
         return result;
     }
 
@@ -535,30 +537,55 @@ PRAGMA user_version=1;
             auto bytes=current.bytes(1);
             if (!bytes.empty()) return bytes;
         }
+        requireRegistered(settings(stop),root);
         auto files=listSource(root.path/folder,stop);
         orderPhotos(files,sort);
         for (auto const& file : files)
         {
             checkStop(stop);
             auto relative=folder/file.name;
-            Bytes bytes;
+            Id imageId{};
             {
-                // Finish this read before decoding or acquiring the writer transaction.
-                Statement cached(db,"SELECT t.data FROM ImageEntry i JOIN Thumbnail t USING(root_id,gen,image_id)"
-                                    " WHERE i.root_id=? AND i.gen=? AND i.relative_path=?");
+                Statement cached(db,"SELECT i.image_id FROM ImageEntry i JOIN Thumbnail t USING(root_id,gen,image_id)"
+                                    " WHERE i.root_id=? AND i.gen=? AND i.relative_path=? AND i.mtime_utc=? AND i.bytes=?");
                 cached.bind(1,root.id); cached.bind(2,gen); cached.bind(3,relative.native());
-                if (cached.next()) bytes=cached.bytes(0);
+                cached.bind(4,file.modified); cached.bind(5,file.size);
+                if (cached.next()) imageId=cached.number(0);
             }
-            if (bytes.empty())
+            Bytes bytes;
+            Size dimensions{};
+            if (!imageId)
             {
                 auto image=decodeCover(root.path/relative,stop);
                 if (!image.bitmap) continue;
+                dimensions=image.original;
                 bytes=encodeThumbnail(image.bitmap,relative);
             }
             checkStop(stop);
-            FileLock settingsLock(m_data/L"settings.lock");
+            auto lockPath=m_data/L"settings.lock";
+            std::optional<Transaction> publish;
+            std::optional<FileLock> registration;
+            db.check(sqlite3_busy_timeout(db.handle,0));
+            auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(sql::busyTimeoutMs);
+#ifdef ALBUM_DESKTOP_TESTS
+            ++SourceCounters::coverWriteAttempts;
+#endif
+            for (;;)
+            {
+                // Take locks in the same order as root changes. A busy SQLite writer must
+                // leave settings readable and let a cancelled thumbnail release its worker.
+                checkStop(stop);
+                registration.emplace(lockPath,stop);
+                try { publish.emplace(db,true); break; }
+                catch (sql::Error const& error)
+                {
+                    if (error.code!=SQLITE_BUSY || std::chrono::steady_clock::now()>=deadline) throw;
+                }
+                registration.reset();
+                sqlite3_sleep(15);
+            }
+            checkStop(stop);
             requireRegistered(readSettings(m_data),root);
-            Transaction publish(db,true);
             Statement active(db,"SELECT 1 FROM RootState WHERE root_id=? AND active_gen=?");
             active.bind(1,root.id); active.bind(2,gen);
             if (!active.next()) return {};
@@ -566,18 +593,32 @@ PRAGMA user_version=1;
                                 " WHERE c.root_id=? AND c.gen=? AND c.album_id=? AND c.sort_mode=?");
             winner.bind(1,root.id); winner.bind(2,gen); winner.bind(3,albumId); winner.bind(4,static_cast<int>(sort));
             if (winner.next()) return winner.bytes(0);
-            Statement insert(db,"INSERT OR IGNORE INTO ImageEntry(root_id,gen,image_id,album_id,relative_path,name,mtime_utc,bytes,name_rank)"
-                                " SELECT ?1,?2,coalesce(max(image_id),0)+1,?3,?4,?5,?6,?7,0 FROM ImageEntry WHERE root_id=?1 AND gen=?2");
-            insert.bind(1,root.id); insert.bind(2,gen); insert.bind(3,albumId); insert.bind(4,relative.native());
-            insert.bind(5,file.name); insert.bind(6,file.modified); insert.bind(7,file.size); insert.run();
-            Statement thumb(db,"INSERT OR IGNORE INTO Thumbnail SELECT root_id,gen,image_id,?4 FROM ImageEntry"
-                               " WHERE root_id=?1 AND gen=?2 AND relative_path=?3");
-            thumb.bind(1,root.id); thumb.bind(2,gen); thumb.bind(3,relative.native()); thumb.bind(4,bytes); thumb.run();
-            Statement cover(db,"INSERT OR IGNORE INTO Cover SELECT root_id,gen,album_id,?4,image_id FROM ImageEntry"
-                               " WHERE root_id=?1 AND gen=?2 AND relative_path=?3");
-            cover.bind(1,root.id); cover.bind(2,gen); cover.bind(3,relative.native()); cover.bind(4,static_cast<int>(sort)); cover.run();
+            if (imageId)
+            {
+                Statement thumb(db,"SELECT data FROM Thumbnail WHERE root_id=? AND gen=? AND image_id=?");
+                thumb.bind(1,root.id); thumb.bind(2,gen); thumb.bind(3,imageId);
+                if (!thumb.next()) throw hresult_error(E_FAIL,L"找不到相冊封面縮圖。");
+                bytes=thumb.bytes(0);
+            }
+            else
+            {
+                Statement save(db,R"sql(INSERT INTO ImageEntry(root_id,gen,image_id,album_id,relative_path,name,mtime_utc,bytes,width,height,name_rank)
+                    SELECT ?1,?2,coalesce(max(image_id),0)+1,?3,?4,?5,?6,?7,?8,?9,0 FROM ImageEntry WHERE root_id=?1 AND gen=?2
+                    ON CONFLICT(root_id,gen,relative_path) DO UPDATE SET mtime_utc=excluded.mtime_utc,bytes=excluded.bytes,
+                        width=excluded.width,height=excluded.height RETURNING image_id)sql");
+                save.bind(1,root.id); save.bind(2,gen); save.bind(3,albumId); save.bind(4,relative.native());
+                save.bind(5,file.name); save.bind(6,file.modified); save.bind(7,file.size);
+                save.bind(8,Id(dimensions.width)); save.bind(9,Id(dimensions.height));
+                if (!save.next()) throw hresult_error(E_FAIL,L"無法保存相冊封面。");
+                imageId=save.number(0);
+                Statement thumb(db,"INSERT INTO Thumbnail VALUES(?,?,?,?) ON CONFLICT(root_id,gen,image_id) DO UPDATE SET data=excluded.data");
+                thumb.bind(1,root.id); thumb.bind(2,gen); thumb.bind(3,imageId); thumb.bind(4,bytes); thumb.run();
+            }
+            Statement cover(db,"INSERT INTO Cover VALUES(?,?,?,?,?)");
+            cover.bind(1,root.id); cover.bind(2,gen); cover.bind(3,albumId);
+            cover.bind(4,static_cast<int>(sort)); cover.bind(5,imageId); cover.run();
             checkStop(stop);
-            publish.commit();
+            publish->commit();
             return bytes;
         }
         return {};

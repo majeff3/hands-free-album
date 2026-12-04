@@ -89,6 +89,7 @@ namespace winrt::HandsFreeAlbum::implementation
         };
         std::vector<TileThumbnail> m_thumbnails;
         std::optional<int> m_loadingThumb;
+        unsigned m_thumbnailJobs{};
         std::stop_source m_thumbStop, m_pageStop;
         void SetupLibrary();
 #ifdef ALBUM_DESKTOP_TESTS
@@ -105,6 +106,7 @@ namespace winrt::HandsFreeAlbum::implementation
         std::vector<PlayEvent> m_playEvents;
         std::filesystem::path m_delayedPhoto;
         Windows::Foundation::IAsyncAction VerifyDesktopPlayback(std::filesystem::path fixture,std::filesystem::path output);
+        Windows::Foundation::IAsyncAction VerifyCoverHandoff(album::Root cold,std::filesystem::path warmPath);
         Windows::Foundation::IAsyncAction VerifyShortcutNavigation(album::Root root,std::filesystem::path output);
 #endif
         winrt::fire_and_forget InitializeLibrary();
