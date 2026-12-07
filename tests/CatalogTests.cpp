@@ -1,3 +1,4 @@
+#include <windows.h>
 #include "Catalog.h"
 #include "Database.h"
 #include "ImageLoader.h"
@@ -5,8 +6,10 @@
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 using namespace album;
 void require(bool,char const*);
@@ -18,6 +21,185 @@ static Id countRows(Catalog const& lib,char const* query)
     sql::Statement count(db,query);
     require(count.next(),"missing SQL count");
     return count.number(0);
+}
+
+static void groupedPages(fs::path const& fixture)
+{
+    auto source=fixture/L"grouped-source";
+    auto picture=fixture/L"F-VIEW/Alpha.png";
+    auto timestamp=fs::last_write_time(picture);
+    for(int i=0;i<270;++i)
+    {
+        auto directory=source/(L"Book"+std::to_wstring(i));
+        auto leaf=(i%79==0) ? directory/L"Inner" : directory;
+        fs::create_directories(leaf);
+        fs::copy_file(picture,leaf/L"Photo.png");
+        fs::last_write_time(directory,timestamp+std::chrono::hours(i%7));
+    }
+    Catalog lib(fixture/L"grouped-data"); lib.initialize();
+    auto root=lib.add(source); lib.rebuild(root);
+    fs::rename(source,fixture/L"grouped-offline");
+    auto dirs=SourceCounters::directories.load(), originals=SourceCounters::originals.load();
+    for (auto sort:{Sort::NameDesc,Sort::NameAsc,Sort::DateAsc,Sort::DateDesc})
+    {
+        auto all=lib.page(root.id,{},{},300,50,sort);
+        require(!all.next && all.entries.size()==270,"large cover page truncated");
+        auto ordered=[sort](Row const& a,Row const& b){
+            if (a.kind!=b.kind) return a.kind<b.kind;
+            if ((sort==Sort::DateAsc || sort==Sort::DateDesc) && a.modified!=b.modified)
+                return sort==Sort::DateAsc ? a.modified<b.modified : a.modified>b.modified;
+            return sort==Sort::NameDesc ? nameLess(b.name,a.name) : nameLess(a.name,b.name);
+        };
+        require(std::is_sorted(all.entries.begin(),all.entries.end(),ordered) &&
+                all.entries[3].kind==Kind::Group && all.entries[4].kind==Kind::Album,"group or within-kind order");
+        auto paths=lib.children(root.id,{},sort);
+        require(paths.size()==all.entries.size(),"child picker omitted siblings");
+        for (int limit:{3,4,5,27})
+        {
+            std::optional<Cursor> cursor;
+            size_t offset=0;
+            do {
+                auto page=lib.page(root.id,{},cursor,limit,50,sort);
+                require(!page.entries.empty(),"empty page inside a sequence");
+                for (auto const& row:page.entries) {
+                    require(offset<paths.size() && row.relative==paths[offset] && row.relative==all.entries[offset].relative,
+                            "cursor skipped, duplicated or reordered a child");
+                    ++offset;
+                }
+                cursor=page.next;
+            } while (cursor);
+            require(offset==paths.size(),"incomplete keyset sequence");
+        }
+    }
+    require(SourceCounters::directories==dirs && SourceCounters::originals==originals,"browsing offline touched sources");
+    std::cout<<"PASS folder-first keysets, four sorts, 270 covers, offline child navigation\n";
+}
+
+static void adaptiveImagePages(fs::path const& fixture)
+{
+    auto source=fixture/L"adaptive-source", book=source/L"album";
+    fs::create_directories(book);
+    for (int i=1;i<=270;++i)
+        fs::copy_file(fixture/L"F-VIEW/Alpha.png",book/(std::to_wstring(i)+L".png"));
+    Catalog lib(fixture/L"adaptive-data"); lib.initialize();
+    auto root=lib.add(source); lib.rebuild(root);
+    auto dirs=SourceCounters::directories.load(),opens=SourceCounters::originals.load();
+    auto all=lib.page(root.id,L"album",{},12,300);
+    require(all.entries.size()==270 && all.imageStart && all.imageStart->rank==0 && !all.next,
+            "large image page truncated or snapshot missing");
+    auto cursor=all.imageStart;
+    size_t index=0;
+    for (int limit:{1,7,36,225,30})
+    {
+        auto page=lib.page(root.id,L"album",cursor,12,limit);
+        require(page.imageStart && page.imageStart->files==all.imageStart->files &&
+                page.entries.size()==std::min(static_cast<size_t>(limit),all.entries.size()-index),
+                "adaptive page lost its size or sorted snapshot");
+        for (auto const& row:page.entries)
+            require(row.relative==all.entries.at(index++).relative,"adaptive pages duplicated or skipped a file");
+        cursor=page.next;
+    }
+    require(index==270 && !cursor && SourceCounters::directories==dirs+1 && SourceCounters::originals==opens,
+            "resizing re-enumerated the album, read originals or lost the last page");
+    std::cout<<"PASS adaptive image pages, 270 photos, one sorted snapshot and no original reads\n";
+}
+
+static void settingsTests(fs::path const& fixture)
+{
+    auto data=fixture/L"preferences";
+    fs::create_directory(data);
+    std::ofstream(data/L"settings.json")<<R"({"roots":[],"sort":0,"durationMs":7000})";
+    Catalog lib(data);
+    auto original=lib.initialize();
+    require(original.language==Language::Traditional && original.playbackDefaultMs()==7000,"legacy preferences");
+    require(original.covers.width==140 && original.covers.perPage==12,"legacy cover layout");
+    auto source=fixture/L"settings-source";
+    auto first=source/L"first",second=source/L"second",other=source/L"other",moved=source/L"renamed";
+    for (auto const& dir : {first,second,other}) {
+        fs::create_directories(dir);
+        fs::copy_file(fixture/L"F-VIEW/Alpha.png",dir/L"photo.png");
+    }
+    fs::path copiedPath=L"\""+first.native()+L"\"";
+    auto settings=lib.applySettings(original,{{{},copiedPath},{{},second}},Language::English,500);
+    auto a=settings.roots[0],b=settings.roots[1];
+    require(a.path==first && b.path==second,"Explorer copy-as-path was not normalized");
+    auto generation=lib.rebuild(a);
+    lib.setDuration(2500);
+    lib.setSort(Sort::DateDesc);
+    require(lib.settings().playbackDefaultMs()==500 && lib.settings().durationMs==2500,"playback overwrote explicit default");
+    fs::rename(first,moved);
+    settings=lib.applySettings(settings,{{a.id,moved},{b.id,second}},Language::Simplified,30000);
+    require(settings.roots[0].id==a.id && lib.generation(a.id)==generation && settings.sort==Sort::DateDesc,"relocation lost index or sort");
+    auto offline=source/L"offline";
+    fs::rename(second,offline);
+    std::vector<RootPath> paths{{a.id,moved},{b.id,second}};
+    settings=lib.applySettings(settings,paths,Language::English,5000);
+    require(settings.roots[1]==b && lib.settings().language==Language::English,"unchanged offline library");
+    auto snapshot=settings;
+    auto rejected=[&](std::vector<RootPath> const& changes,int duration) {
+        try { lib.applySettings(snapshot,changes,Language::Traditional,duration); return false; }
+        catch (winrt::hresult_error const&) { return true; }
+    };
+    require(rejected({{a.id,moved},{b.id,moved}},500) && rejected({{a.id,L"relative"}},500) &&
+            rejected({{a.id,source/L"missing"}},500) && rejected(paths,750),"invalid settings accepted");
+    require(lib.settings().roots==snapshot.roots && lib.settings().language==Language::English &&
+            lib.settings().defaultDurationMs==5000,"failed draft leaked into settings");
+    settings=lib.applySettings(snapshot,{{a.id,other},{b.id,second}},Language::English,5000);
+    require(settings.roots[0].id!=a.id && settings.roots[1]==b && lib.generation(a.id)==0 &&
+            lib.generation(settings.roots[0].id)==0,"replacement used another folder's index");
+    require(rejected({{b.id,second}},5000),"stale settings overwrote a different root list");
+    auto merged=lib.applySettings(snapshot,paths,Language::Simplified,5000);
+    require(merged.roots==settings.roots && merged.language==Language::Simplified,"disjoint settings changes were lost");
+    settings=lib.applySettings(merged,{{b.id,second}},Language::Simplified,5000);
+    auto reopened=Catalog(data).initialize();
+    require(reopened.roots.size()==1 && reopened.roots.front()==b && reopened.defaultDurationMs==5000 &&
+            reopened.language==Language::Simplified && fs::is_regular_file(other/L"photo.png"),"reopen or removal changed sources");
+    std::cout<<"PASS preferences, legacy migration, atomic validation and independent playback default\n";
+    std::cout<<"PASS settings folder replacement, relocation, offline roots and concurrent edits\n";
+}
+
+static void coverLayoutTests(fs::path const& fixture)
+{
+    auto data=fixture/L"cover-layout";
+    fs::create_directory(data);
+    std::ofstream(data/L"settings.json")<<R"({"roots":[],"coverWidth":75,"coversPerPage":3.5})";
+    Catalog lib(data);
+    auto original=lib.initialize();
+    require(original.covers.automatic && original.covers.width==140 && original.covers.perPage==12,"old settings should use automatic cover pages");
+    auto save=[&](Settings const& baseline,CoverLayout layout) {
+        return lib.applySettings(baseline,{},baseline.language,baseline.playbackDefaultMs(),layout);
+    };
+    save(original,{320,12});
+    auto merged=save(original,{140,1});
+    require(merged.covers.width==320 && merged.covers.perPage==1,"independent cover edits failed to merge");
+    for (auto layout : {CoverLayout{80,12},CoverLayout{90,0},CoverLayout{90,101},CoverLayout{325,1}}) {
+        bool rejected=false;
+        try { save(original,layout); } catch (winrt::hresult_error const&) { rejected=true; }
+        require(rejected,"stale or invalid cover edit accepted");
+    }
+    require(lib.settings().covers.width==320 && lib.settings().covers.perPage==1,"rejected cover edit changed settings");
+    save(merged,{80,100,false});
+    lib.setDuration(500); lib.setSort(Sort::NameAsc);
+    auto reopened=Catalog(data).initialize();
+    require(!reopened.covers.automatic && reopened.covers.width==80 && reopened.covers.perPage==100 &&
+            reopened.durationMs==500 && reopened.sort==Sort::NameAsc,"cover layout did not survive other settings or restart");
+    std::cout<<"PASS cover layout defaults, limits, independent changes, conflicts and persistence\n";
+
+    auto file=CreateFileW((data/L"settings.json").c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,
+                          nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    require(file!=INVALID_HANDLE_VALUE,"could not hold settings file for reading");
+    auto reader=std::async(std::launch::async,[hold=winrt::handle(file),temp=data/L"settings.json.tmp"]() mutable {
+        using namespace std::chrono_literals;
+        auto deadline=std::chrono::steady_clock::now()+2s;
+        while (!fs::exists(temp) && std::chrono::steady_clock::now()<deadline) std::this_thread::sleep_for(5ms);
+        bool writing=fs::exists(temp);
+        std::this_thread::sleep_for(50ms);
+        hold.close();
+        return writing;
+    });
+    auto saved=save(reopened,{160,18});
+    require(reader.get() && saved.covers.width==160 && lib.settings().covers.perPage==18,"transient reader prevented settings save");
+    std::cout<<"PASS atomic cover settings save after a background reader releases the file\n";
 }
 
 static void lazyCoverTests(fs::path const& fixture)
@@ -188,12 +370,12 @@ void catalogTests(fs::path const& input)
     fs::copy_file(folder/L"P2.jpg",folder/L"P02.jpg");
     auto inner=a.path/L"行程/卷5/冬"; fs::create_directories(inner); fs::copy_file(fixture/L"F-VIEW/Alpha.png",inner/L"Only.png"); lib.rebuild(a);
     auto changed=lib.page(a.id,L"行程"), tied=lib.page(a.id,L"行程\\卷3");
-    require(changed.entries[1].name==L"卷5" && changed.entries[1].kind==Kind::Group && tied.entries[3].name==L"P2.jpg" && tied.entries[4].name==L"P02.jpg","mixed siblings and ties");
+    require(changed.entries[0].name==L"卷5" && changed.entries[0].kind==Kind::Group && tied.entries[3].name==L"P2.jpg" && tied.entries[4].name==L"P02.jpg","mixed siblings and ties");
     fs::remove(folder/L"P02.jpg");
     std::cout<<"PASS T2-04 default descending natural rank and cache-only cover\n";
 
     auto first=lib.page(a.id,L"行程\\卷3",{},12,2), second=lib.page(a.id,L"行程\\卷3",first.next,12,2);
-    require(first.next && second.entries.size()==2 && second.entries.front().name==L"P3.jpg","keyset page");
+    require(first.next && first.next->kind==Kind::Image && second.entries.size()==2 && second.entries.front().name==L"P3.jpg","image page cursor");
     fs::copy_file(folder/L"P1.jpg",folder/L"P20.jpg"); fs::remove(folder/L"P10.jpg"); fs::rename(folder/L"P2.jpg",folder/L"P12.jpg");
     auto previous=lib.generation(a.id);
     bool injected=false;
@@ -233,6 +415,10 @@ void catalogTests(fs::path const& input)
     std::cout<<"PASS T2-09 corrupt database reconstructed from saved roots\n";
     lazyCoverTests(fixture);
     reviewLazyReads(fixture);
+    settingsTests(fixture);
+    coverLayoutTests(fixture);
+    groupedPages(fixture);
+    adaptiveImagePages(fixture);
 }
 
 int buildPerformanceCatalog(fs::path const& data,fs::path const& source,int version)
@@ -251,7 +437,7 @@ int reportPlans(fs::path const& path)
     sql::Statement schema(db,"PRAGMA user_version"); schema.next();
     std::cout << "SQLite " << sqlite3_libversion() << "\n";
     for (auto query : {
-        "SELECT n.relative_path,t.data FROM Node n LEFT JOIN Cover c ON (c.root_id,c.gen,c.album_id,c.sort_mode)=(n.root_id,n.gen,n.node_id,0) LEFT JOIN Thumbnail t ON (t.root_id,t.gen,t.image_id)=(c.root_id,c.gen,c.image_id) WHERE n.root_id=? AND n.gen=? AND n.parent_id=? AND n.name_rank<? ORDER BY n.name_rank DESC LIMIT 13",
+        "SELECT n.relative_path,t.data FROM Node n LEFT JOIN Cover c ON (c.root_id,c.gen,c.album_id,c.sort_mode)=(n.root_id,n.gen,n.node_id,0) LEFT JOIN Thumbnail t ON (t.root_id,t.gen,t.image_id)=(c.root_id,c.gen,c.image_id) WHERE n.root_id=? AND n.gen=? AND n.parent_id=? AND n.kind=? AND n.name_rank<? ORDER BY n.name_rank DESC LIMIT 13",
         schema.number(0)>=3 ? "SELECT node_id,kind,album_count FROM Node WHERE root_id=? AND gen=? AND relative_path=?"
                             : "SELECT relative_path FROM ImageEntry WHERE root_id=? AND gen=? AND album_id=? AND name_rank<? ORDER BY name_rank DESC LIMIT 51",
         "SELECT data FROM Thumbnail WHERE root_id=? AND gen=? AND image_id=?" })

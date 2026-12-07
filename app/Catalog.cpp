@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <memory>
+#include <limits>
 
 using namespace winrt;
 using namespace Windows::Graphics::Imaging;
@@ -49,7 +50,7 @@ PRAGMA user_version=1;
             Statement ver(db,"PRAGMA user_version");
             ver.next();
             auto current=ver.number(0);
-            if (current>3) throw hresult_error(E_FAIL,L"索引版本較新，請更新應用程式。");
+            if (current>4) throw hresult_error(E_FAIL,L"索引版本較新，請更新應用程式。");
             return current;
         }
 
@@ -110,6 +111,12 @@ PRAGMA user_version=1;
                         PRAGMA user_version=3;
                     )sql");
                 }
+                if (current<4 && wanted>=4)
+                    db.exec("CREATE INDEX node_kind_name ON Node(root_id,gen,parent_id,kind,name_rank);"
+                            "CREATE INDEX node_kind_date_asc ON Node(root_id,gen,parent_id,kind,mtime_utc ASC,name_rank ASC);"
+                            "CREATE INDEX node_kind_date_desc ON Node(root_id,gen,parent_id,kind,mtime_utc DESC,name_rank ASC);"
+                            "DROP INDEX node_name; DROP INDEX node_date_asc; DROP INDEX node_date_desc;"
+                            "PRAGMA user_version=4;");
                 if (beforeCommit) beforeCommit();
             }
             Statement probe(db,"SELECT active_gen FROM RootState LIMIT 1");
@@ -465,35 +472,65 @@ PRAGMA user_version=1;
         result.total=node.number(2);
         if (compact && result.album) { sourceAlbum=node.number(0); return result; }
         if (after && after->files) { after.reset(); result.restarted=true; }
-        int limit = std::clamp(result.album ? imageLimit : folderLimit,1,256);
-        std::string query=result.album ?
+        int limit=std::clamp(result.album ? imageLimit : folderLimit,1,(std::numeric_limits<int>::max)()-1);
+        std::string select=result.album ?
             "SELECT 2,n.relative_path,n.name,0,n.image_id,n.name_rank,n.mtime_utc,NULL,NULL FROM ImageEntry n WHERE n.root_id=?1 AND n.gen=?2 AND n.album_id=?3"
             : R"sql(SELECT n.kind,n.relative_path,n.name,n.image_count,c.image_id,n.name_rank,n.mtime_utc,t.data,i.relative_path
                FROM Node n LEFT JOIN Cover c ON (c.root_id,c.gen,c.album_id,c.sort_mode)=(n.root_id,n.gen,n.node_id,?6)
                LEFT JOIN ImageEntry i ON (i.root_id,i.gen,i.image_id)=(c.root_id,c.gen,c.image_id)
                LEFT JOIN Thumbnail t ON (t.root_id,t.gen,t.image_id)=(c.root_id,c.gen,c.image_id)
-               WHERE n.root_id=?1 AND n.gen=?2 AND n.parent_id=?3)sql";
-        if (after) query+=afterCursor(sort);
-        query+=" ORDER BY "; query+=orderBy(sort); query+=" LIMIT ?5";
-        Statement list(db,query.c_str());
-        list.bind(1,root); list.bind(2,result.generation); list.bind(3,node.number(0));
-        list.bind(5,limit+1);
-        if (!result.album) list.bind(6,static_cast<int>(sort));
-        if (after)
+               WHERE n.root_id=?1 AND n.gen=?2 AND n.parent_id=?3 AND n.kind=?8)sql";
+        auto readKind=[&](Kind kind)
         {
-            list.bind(4,after->rank);
-            if (sort==Sort::DateAsc || sort==Sort::DateDesc) list.bind(7,after->modified);
-        }
-        while (list.next())
-        {
-            if (int(result.entries.size())==limit)
+            if (after && kind<after->kind) return;
+            bool resume=after && kind==after->kind;
+            auto query=select;
+            if (resume) query+=afterCursor(sort);
+            query+=" ORDER BY "; query+=orderBy(sort); query+=" LIMIT ?5";
+            Statement list(db,query.c_str());
+            list.bind(1,root); list.bind(2,result.generation); list.bind(3,node.number(0));
+            list.bind(5,limit+1-static_cast<int>(result.entries.size()));
+            if (!result.album) { list.bind(6,static_cast<int>(sort)); list.bind(8,static_cast<int>(kind)); }
+            if (resume)
             {
-                auto const& last=result.entries.back(); result.next=Cursor{result.generation,last.rank,last.modified}; break;
+                list.bind(4,after->rank);
+                if (sort==Sort::DateAsc || sort==Sort::DateDesc) list.bind(7,after->modified);
             }
-            result.entries.push_back({Kind(list.number(0)),list.wide(1),list.wide(2),list.number(3),
-                                      list.number(4),list.number(5),list.number(6),list.bytes(7),list.wide(8)});
-        }
+            while (list.next())
+            {
+                if (static_cast<int>(result.entries.size())==limit)
+                {
+                    auto const& last=result.entries.back();
+                    result.next=Cursor{result.generation,last.rank,last.modified,{},last.kind};
+                    break;
+                }
+                result.entries.push_back({kind,list.wide(1),list.wide(2),list.number(3),
+                                          list.number(4),list.number(5),list.number(6),list.bytes(7),list.wide(8)});
+            }
+        };
+        if (result.album) readKind(Kind::Image);
+        else { readKind(Kind::Group); if (!result.next) readKind(Kind::Album); }
         return result;
+    }
+
+    std::vector<fs::path> Catalog::children(std::string const& root,fs::path const& folder,Sort sort,std::stop_token stop) const
+    {
+        checkStop(stop);
+        Connection db(database(),false);
+        Transaction read(db,false);
+        std::vector<fs::path> paths;
+        std::string query=R"sql(SELECT n.relative_path FROM RootState r
+            JOIN Node p ON (p.root_id,p.gen,p.relative_path)=(r.root_id,r.active_gen,?2)
+            JOIN Node n ON (n.root_id,n.gen,n.parent_id)=(p.root_id,p.gen,p.node_id)
+            WHERE r.root_id=?1 AND n.kind=?3 ORDER BY )sql";
+        query+=orderBy(sort);
+        for (auto kind:{Kind::Group,Kind::Album})
+        {
+            Statement list(db,query.c_str());
+            list.bind(1,root); list.bind(2,folder.native()); list.bind(3,static_cast<int>(kind));
+            while (list.next()) { checkStop(stop); paths.emplace_back(list.wide(0)); }
+        }
+        return paths;
     }
 
     Page Catalog::page(std::string const& rootId,fs::path const& relative,std::optional<Cursor> after,
@@ -510,13 +547,14 @@ PRAGMA user_version=1;
         if (after && after->files!=files) result.restarted=true;
         result.total=static_cast<Id>(files->entries.size());
         auto offset=after && !result.restarted ? std::clamp<Id>(after->rank,0,result.total) : 0;
-        auto end=std::min(result.total,offset+std::clamp(imageLimit,1,256));
+        result.imageStart=Cursor{result.generation,offset,0,files,Kind::Image};
+        auto end=std::min(result.total,offset+std::max(imageLimit,1));
         for (Id i=offset;i<end;++i)
         {
             auto const& file=files->entries[static_cast<size_t>(i)];
             result.entries.push_back({Kind::Image,relative/file.name,file.name,0,0,i+1,file.modified,{},{}});
         }
-        if (end<result.total) result.next=Cursor{result.generation,end,0,std::move(files)};
+        if (end<result.total) result.next=Cursor{result.generation,end,0,std::move(files),Kind::Image};
         return result;
     }
 

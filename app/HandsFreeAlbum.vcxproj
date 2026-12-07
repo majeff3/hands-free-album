@@ -43,6 +43,8 @@
   <PropertyGroup>
     <OutDir>$(MSBuildProjectDirectory)\..\build\$(Platform)\$(Configuration)\</OutDir>
     <IntDir>$(BaseIntermediateOutputPath)$(Platform)\$(Configuration)\</IntDir>
+    <IntDir Condition="'$(AlbumStandalone)'=='true'">$(BaseIntermediateOutputPath)standalone\$(Platform)\$(Configuration)\</IntDir>
+    <ProjectPriFileName Condition="'$(AlbumStandalone)'=='true'">resources.pri</ProjectPriFileName>
     <IntDir Condition="'$(AlbumDesktopTests)'=='true'">$(BaseIntermediateOutputPath)desktop-tests\$(Platform)\$(Configuration)\</IntDir>
     <OutDir Condition="'$(AlbumDesktopTests)'=='true'">$(MSBuildProjectDirectory)\..\build\desktop-tests\$(Platform)\$(Configuration)\</OutDir>
   </PropertyGroup>
@@ -60,8 +62,9 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
     <PackageReference Include="Microsoft.Windows.CppWinRT" Version="2.0.250303.1" />
-    <AppxManifest Include="Package.appxmanifest" />
+    <AppxManifest Include="Package.appxmanifest" Condition="'$(AlbumStandalone)'!='true'" />
     <Manifest Include="app.manifest" />
+    <ResourceCompile Include="HandsFreeAlbum.rc" Condition="'$(AlbumStandalone)'=='true'" />
     <Image Include="Assets\*.png" />
     <ApplicationDefinition Include="App.xaml" />
     <Page Include="MainWindow.xaml" />
@@ -73,6 +76,8 @@
     <ClCompile Include="ImageLoader.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="MainWindow.xaml.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Library.cpp" />
+    <ClCompile Include="MainWindow.Settings.cpp" />
+    <ClCompile Include="MainWindow.Language.cpp" />
     <ClCompile Include="MainWindow.Input.cpp" />
     <ClCompile Include="MainWindow.Playback.cpp" />
     <ClCompile Include="App.xaml.cpp"><DependentUpon>App.xaml</DependentUpon></ClCompile>
@@ -84,4 +89,10 @@
   <ItemGroup Condition="'$(AlbumDesktopTests)'=='true'"><ClCompile Include="..\tests\DesktopHarness.cpp"/><ClCompile Include="..\tests\PlaybackDesktop.cpp"/></ItemGroup>
   <Import Project="..\Library.targets" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Target Name="CopyStandaloneCRT" AfterTargets="Build" Condition="'$(AlbumStandalone)'=='true'">
+    <PropertyGroup><AlbumCRTDirectory>$(VCInstallDir)Redist\MSVC\$(VCToolsRedistVersion)\x64\Microsoft.VC143.CRT\</AlbumCRTDirectory></PropertyGroup>
+    <Error Condition="!Exists('$(AlbumCRTDirectory)msvcp140.dll')" Text="Install the Visual Studio v143 x64 redistributable files to build the standalone EXE." />
+    <ItemGroup><AlbumCRT Include="$(AlbumCRTDirectory)*.dll" /></ItemGroup>
+    <Copy SourceFiles="@(AlbumCRT)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

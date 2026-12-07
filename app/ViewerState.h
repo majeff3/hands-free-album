@@ -8,6 +8,31 @@ namespace album
 {
     struct Size { double width{}, height{}; };
 
+    struct PhotoGesture
+    {
+        double startX{}, startY{};
+        int edge{};
+
+        static int edgeAt(Size viewport, double x, double y)
+        {
+            if (x<0 || y<0 || x>=viewport.width || y>=viewport.height) return 0;
+            const auto width=std::min(viewport.width/4, std::clamp(viewport.width/10,44.,96.));
+            return x<width ? -1 : x>=viewport.width-width ? 1 : 0;
+        }
+
+        void move(double x, double y)
+        {
+            // A drag stays a drag even if the pointer returns to its starting point.
+            if (std::abs(x-startX)>=4 || std::abs(y-startY)>=4) edge=0;
+        }
+
+        int release(Size viewport, double x, double y)
+        {
+            move(x,y);
+            return edge==edgeAt(viewport,x,y) ? edge : 0;
+        }
+    };
+
     inline Size fit(Size image, Size viewport, double zoom = 1)
     {
         if (image.width <= 0 || image.height <= 0 || viewport.width <= 0 || viewport.height <= 0)

@@ -1,5 +1,7 @@
 #include "Catalog.h"
 #include "FileLock.h"
+#include "Database.h"
+#include <algorithm>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -11,6 +13,11 @@ using namespace Windows::Data::Json;
 
 namespace album
 {
+    static bool validDuration(double value)
+    {
+        return value>=500 && value<=30000 && value==static_cast<int>(value) && static_cast<int>(value)%500==0;
+    }
+
     Root identifyRoot(fs::path const& chosen)
     {
         auto path = fs::absolute(chosen).lexically_normal().make_preferred();
@@ -49,8 +56,17 @@ namespace album
         auto sort = object.GetNamedNumber(L"sort",0);
         auto duration = object.GetNamedNumber(L"durationMs",3000);
         if (sort>=0 && sort<=3 && static_cast<int>(sort)==sort) result.sort=static_cast<Sort>(static_cast<int>(sort));
-        if (duration>=500 && duration<=30000 && static_cast<int>(duration)==duration && static_cast<int>(duration)%500==0)
-            result.durationMs=static_cast<int>(duration);
+        if (validDuration(duration)) result.durationMs=static_cast<int>(duration);
+        auto defaultDuration=object.GetNamedNumber(L"defaultDurationMs",0);
+        if (validDuration(defaultDuration)) result.defaultDurationMs=static_cast<int>(defaultDuration);
+        auto language=object.GetNamedString(L"language",L"zh-Hant");
+        auto width=object.GetNamedNumber(L"coverWidth",CoverLayout::defaultWidth);
+        auto count=object.GetNamedNumber(L"coversPerPage",CoverLayout::defaultPerPage);
+        if (CoverLayout::validWidth(width)) result.covers.width=static_cast<int>(width);
+        if (CoverLayout::validCount(count)) result.covers.perPage=static_cast<int>(count);
+        result.covers.automatic=object.GetNamedBoolean(L"autoCoverPage",true);
+        for (size_t i=0;i<std::size(languageTags);++i)
+            if (language==languageTags[i]) result.language=static_cast<Language>(i);
         for (auto const& value : object.GetNamedArray(L"roots"))
         {
             auto row = value.GetObject();
@@ -78,6 +94,12 @@ namespace album
         object.Insert(L"roots",rows);
         object.Insert(L"sort",JsonValue::CreateNumberValue(static_cast<int>(settings.sort)));
         object.Insert(L"durationMs",JsonValue::CreateNumberValue(settings.durationMs));
+        object.Insert(L"language",JsonValue::CreateStringValue(languageTags[static_cast<int>(settings.language)]));
+        object.Insert(L"coverWidth",JsonValue::CreateNumberValue(settings.covers.width));
+        object.Insert(L"coversPerPage",JsonValue::CreateNumberValue(settings.covers.perPage));
+        object.Insert(L"autoCoverPage",JsonValue::CreateBooleanValue(settings.covers.automatic));
+        if (settings.defaultDurationMs)
+            object.Insert(L"defaultDurationMs",JsonValue::CreateNumberValue(*settings.defaultDurationMs));
         auto text = to_string(object.Stringify());
         auto temp = data / L"settings.json.tmp";
         auto raw = CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
@@ -88,7 +110,88 @@ namespace album
         if (written != text.size()) throw hresult_error(HRESULT_FROM_WIN32(ERROR_DISK_FULL));
         check_bool(FlushFileBuffers(raw));
         stream.close();
-        check_bool(MoveFileExW(temp.c_str(),(data/L"settings.json").c_str(),MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH));
+        auto destination=data/L"settings.json";
+        auto deadline=GetTickCount64()+1000;
+        // A short-lived reader can prevent Windows from replacing the old file.
+        while (!MoveFileExW(temp.c_str(),destination.c_str(),MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        {
+            DWORD error=GetLastError();
+            if ((error!=ERROR_SHARING_VIOLATION && error!=ERROR_ACCESS_DENIED) || GetTickCount64()>=deadline)
+                throw_hresult(HRESULT_FROM_WIN32(error));
+            Sleep(20);
+        }
+    }
+
+    Settings Catalog::applySettings(Settings const& original, std::vector<RootPath> const& paths,
+                                    Language language, int defaultDurationMs, std::optional<CoverLayout> covers) const
+    {
+        auto layout=covers.value_or(original.covers);
+        if (language<Language::Traditional || language>Language::English || !validDuration(defaultDurationMs) ||
+            !CoverLayout::validWidth(layout.width) || !CoverLayout::validCount(layout.perPage))
+            throw hresult_invalid_argument();
+        std::vector<Root> roots;
+        for (auto const& row : paths)
+        {
+            auto old=std::find_if(original.roots.begin(),original.roots.end(),[&](auto const& r){return r.id==row.id;});
+            if (!row.id.empty() && old==original.roots.end()) throw hresult_invalid_argument();
+            auto path=row.path;
+            auto const& typed=row.path.native();
+            if (typed.size()>=2 && typed.front()==L'"' && typed.back()==L'"')
+                path=typed.substr(1,typed.size()-2); // Explorer's "Copy as path" includes these quotes.
+            if (!path.is_absolute()) throw hresult_invalid_argument(L"請輸入完整的資料夾路徑。");
+            Root root;
+            if (old!=original.roots.end() && path==old->path)
+                root=*old; // An unchanged, offline library can still keep its index.
+            else
+            {
+                root=identifyRoot(path);
+                if (old!=original.roots.end())
+                {
+                    bool sameDirectory=!root.fileId.empty() && !old->fileId.empty()
+                        ? root.fileId==old->fileId : samePath(root.path,old->path);
+                    if (sameDirectory) root.id=old->id;
+                }
+            }
+            if (std::any_of(roots.begin(),roots.end(),[&](auto const& r) {
+                return samePath(root.path,r.path) || (!root.fileId.empty() && root.fileId==r.fileId);
+            })) throw hresult_invalid_argument(L"這個資料夾已在清單中。");
+            roots.push_back(std::move(root));
+        }
+
+        Settings current;
+        bool editRoots=roots!=original.roots;
+        {
+            FileLock lock(m_data/L"settings.lock");
+            current=readSettings(m_data);
+            bool changed=false;
+            auto merge=[&](auto& value, auto const& baseline, auto const& draft) {
+                if (draft==baseline || draft==value) return;
+                if (value!=baseline) throw hresult_changed_state(L"其他視窗已修改設置，請取消後重新開啟。");
+                value=draft;
+                changed=true;
+            };
+            merge(current.roots,original.roots,roots);
+            merge(current.language,original.language,language);
+            merge(current.defaultDurationMs,original.defaultDurationMs,std::optional{defaultDurationMs});
+            merge(current.covers.width,original.covers.width,layout.width);
+            merge(current.covers.perPage,original.covers.perPage,layout.perPage);
+            merge(current.covers.automatic,original.covers.automatic,layout.automatic);
+            if (changed) saveSettings(m_data,current);
+        }
+        // Detached IDs cannot be reused by a later registration. Startup retries interrupted reclamation.
+        if (editRoots)
+        {
+            try {
+                sql::Connection db(database(),true);
+                sql::Transaction tx(db,true);
+                sql::Statement discard(db,"DELETE FROM RootState WHERE root_id=?");
+                for (auto const& prior : original.roots)
+                    if (std::none_of(current.roots.begin(),current.roots.end(),[&](auto const& r){return r.id==prior.id;}))
+                    { discard.bind(1,prior.id); discard.run(); }
+                tx.commit();
+            } catch (sql::Error const&) { }
+        }
+        return current;
     }
 
     void Catalog::setSort(Sort sort) const
@@ -102,7 +205,7 @@ namespace album
 
     void Catalog::setDuration(int milliseconds,std::stop_token superseded) const
     {
-        if (milliseconds<500 || milliseconds>30000 || milliseconds%500) throw hresult_invalid_argument();
+        if (!validDuration(milliseconds)) throw hresult_invalid_argument();
         FileLock lock(m_data/L"settings.lock");
         if (superseded.stop_requested()) throw hresult_canceled();
         auto entries=readSettings(m_data);

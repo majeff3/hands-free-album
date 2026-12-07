@@ -17,6 +17,7 @@ namespace winrt::HandsFreeAlbum::implementation
         InitializeComponent();
         SetupLibrary();
         SetupPlayback();
+        SetupSettings();
         SetupShortcuts();
         // At 100% scaling this leaves an 800 x 600 DIP image area below the toolbar.
         AppWindow().ResizeClient({800, 652});
@@ -30,11 +31,12 @@ namespace winrt::HandsFreeAlbum::implementation
         m_detailTimer.Tick([weak = get_weak()](auto&&, auto&&) { if (auto self = weak.get()) self->Refine(); });
         Viewport().SizeChanged([this](auto&&, auto&&) { LayoutPhoto(false); });
         Closed([this](auto&&, auto&&) {
+            EndPhotoGesture();
             m_closed = true;
             StopPlayback();
             for (auto& job : m_scans) job.second.cancel.request_stop();
             ++m_navigation;
-            m_pageStop.request_stop(); m_thumbStop.request_stop();
+            m_pageStop.request_stop(); m_thumbStop.request_stop(); m_childStop.request_stop();
             m_view.close();
             m_detailTimer.Stop();
             m_openStop.request_stop();
@@ -45,8 +47,8 @@ namespace winrt::HandsFreeAlbum::implementation
 
     void MainWindow::ShowError(hstring const& title, hstring const& message)
     {
-        ErrorBar().Title(title);
-        ErrorBar().Message(message);
+        ErrorBar().Title(Local(title));
+        ErrorBar().Message(Local(message));
         ErrorBar().IsOpen(true);
     }
 
@@ -171,7 +173,7 @@ namespace winrt::HandsFreeAlbum::implementation
                 if (!m_path.empty()) m_openFromAlbum=false;
                 UpdatePlayControls();
                 if (!m_path.empty()) m_detailTimer.Start();
-                ShowError(L"無法開啟 " + hstring(path.filename().native()), error);
+                ShowError(Local(L"無法開啟 ") + hstring(path.filename().native()), error);
             }
         }
     }
@@ -186,6 +188,7 @@ namespace winrt::HandsFreeAlbum::implementation
 
     void MainWindow::LayoutPhoto(bool center)
     {
+        EndPhotoGesture();
         const auto viewport = ViewportSize();
         if (m_path.empty() || viewport.width <= 0 || viewport.height <= 0 || m_closed) return;
         auto scroll = Scroller();

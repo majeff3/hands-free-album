@@ -13,12 +13,11 @@ namespace winrt::HandsFreeAlbum::implementation
     void MainWindow::SetupPlayback()
     {
         auto showValue=[this] {
-            auto halves=static_cast<int>(std::lround(DurationSlider().Value()*2));
-            DurationLabel().Text(to_hstring(halves/2)+(halves%2 ? L".5 秒" : L" 秒"));
+            DurationLabel().Text(Seconds(DurationSlider().Value()));
         };
         DurationSlider().ValueChanged([showValue](auto&&,auto&&){showValue();});
         PlaybackFlyout().Opening([this,showValue](auto&&,auto&&){
-            DurationSlider().Value(m_settings.durationMs/1000.0);
+            DurationSlider().Value(m_settings.playbackDefaultMs()/1000.0);
             showValue();
         });
         CancelPlayButton().Click([this](auto&&,auto&&){PlaybackFlyout().Hide();});
@@ -44,6 +43,7 @@ namespace winrt::HandsFreeAlbum::implementation
             co_return;
         }
         ResetPhotoNavigation();
+        m_libraryWheelDelta=0;
         m_savingSort=true;
         UpdatePlayControls();
         SortBox().IsEnabled(false);
@@ -73,6 +73,7 @@ namespace winrt::HandsFreeAlbum::implementation
     void MainWindow::UpdatePlayControls()
     {
         bool running=m_player.active() || m_preparing;
+        SettingsButton().IsEnabled(m_catalogReady && !running && !m_changingRoots && !m_savingSort);
         LibraryButton().IsEnabled(m_catalogReady && !running);
         OpenButton().IsEnabled(!running);
         PlayButton().Visibility(running ? Visibility::Collapsed : Visibility::Visible);

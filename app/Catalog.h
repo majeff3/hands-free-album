@@ -23,14 +23,35 @@ namespace album
         fs::path path;
         std::wstring name;
         std::string fileId;
+        bool operator==(Root const&) const = default;
     };
 
     enum class Sort { NameDesc, NameAsc, DateAsc, DateDesc };
+    enum class Language { Traditional, Simplified, English };
+    inline constexpr wchar_t const* languageTags[]{L"zh-Hant", L"zh-Hans", L"en"};
+    struct RootPath { std::string id; fs::path path; };
+    struct CoverLayout
+    {
+        static constexpr int minWidth=80, defaultWidth=140, maxWidth=320, widthStep=10;
+        static constexpr int defaultPerPage=12, maxPerPage=100;
+        int width{defaultWidth};
+        int perPage{defaultPerPage};
+        bool automatic{true};
+        static int heightFor(int width) { return width*3/5; }
+        static bool validWidth(double n) {
+            return n>=minWidth && n<=maxWidth && n==static_cast<int>(n) && static_cast<int>(n)%widthStep==0;
+        }
+        static bool validCount(double n) { return n>=1 && n<=maxPerPage && n==static_cast<int>(n); }
+    };
     struct Settings
     {
         std::vector<Root> roots;
         Sort sort{Sort::NameDesc};
         int durationMs{3000};
+        Language language{Language::Traditional};
+        std::optional<int> defaultDurationMs;
+        CoverLayout covers;
+        int playbackDefaultMs() const { return defaultDurationMs.value_or(durationMs); }
     };
     struct Playlist
     {
@@ -62,6 +83,7 @@ namespace album
     {
         Id generation{}, rank{}, modified{};
         std::shared_ptr<AlbumFiles const> files;
+        Kind kind{Kind::Group};
     };
 
     struct Page
@@ -70,6 +92,8 @@ namespace album
         bool album{}, found{}, restarted{};
         std::vector<Row> entries;
         std::optional<Cursor> next;
+        // The current album snapshot remains usable even on the first or last page.
+        std::optional<Cursor> imageStart;
     };
 
     struct SourceEntry
@@ -108,13 +132,16 @@ namespace album
     {
     public:
         explicit Catalog(fs::path data) : m_data(std::move(data)) {}
-        Settings initialize(int schemaVersion = 3, std::function<void()> const& beforeUpgradeCommit = {}) const;
+        Settings initialize(int schemaVersion = 4, std::function<void()> const& beforeUpgradeCommit = {}) const;
         Settings settings(std::stop_token stop = {}) const;
+        Settings applySettings(Settings const& original, std::vector<RootPath> const& paths,
+                               Language language, int defaultDurationMs, std::optional<CoverLayout> covers = {}) const;
         Root add(fs::path const& path) const;
         void remove(std::string const& id) const;
         void setSort(Sort sort) const;
         void setDuration(int milliseconds,std::stop_token superseded = {}) const;
         Id generation(std::string const& root) const;
+        std::vector<fs::path> children(std::string const& root,fs::path const& folder,Sort sort,std::stop_token stop = {}) const;
         Id rebuild(Root const& root, std::stop_token stop = {},
                    std::function<void()> const& beforePublish = {}) const;
         Page page(std::string const& root, fs::path const& relative, std::optional<Cursor> after = {},

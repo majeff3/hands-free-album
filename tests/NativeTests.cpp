@@ -51,6 +51,32 @@ void testReadPermission(fs::path const& fixture)
     require(error.code() == E_ACCESSDENIED && !describeImageError(error).empty(), "access denied diagnosis");
 }
 
+void testPhotoEdges()
+{
+    const Size viewport{800,600};
+    auto press=[&](double x,double y) {
+        return PhotoGesture{x,y,PhotoGesture::edgeAt(viewport,x,y)};
+    };
+    require(press(0,0).release(viewport,0,0)==-1 && press(799,599).release(viewport,799,599)==1,
+            "viewer corners did not navigate");
+    require(press(79,300).edge==-1 && press(80,300).edge==0 && press(719,300).edge==0 && press(720,300).edge==1,
+            "edge zones must leave the centre inactive");
+    require(PhotoGesture::edgeAt({400,600},43,300)==-1 && PhotoGesture::edgeAt({400,600},44,300)==0 &&
+            PhotoGesture::edgeAt({2400,900},2304,300)==1 && PhotoGesture::edgeAt({2400,900},2303,300)==0 &&
+            PhotoGesture::edgeAt({80,20},20,5)==0 && PhotoGesture::edgeAt({80,20},60,5)==1,
+            "minimum, maximum or narrow-window edge width");
+    require(press(2,300).release(viewport,-1,300)==0 && press(740,1).release(viewport,740,-1)==0 &&
+            press(79,300).release(viewport,81,300)==0 && press(81,300).release(viewport,79,300)==0 &&
+            press(400,300).release(viewport,400,300)==0,"release must be inside the same edge");
+    require(press(34,100).release(viewport,37,103)==-1 && press(750,100).release(viewport,746,100)==0,
+            "click tolerance or release-only drag");
+    auto drag=press(775,400);
+    drag.move(775,404);
+    drag.move(775,400);
+    require(!drag.edge && !drag.release(viewport,775,400),"drag back to origin became a click");
+    std::cout << "PASS T1-08 viewport edges, narrow and wide windows, pointer jitter and drag cancellation\n";
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     try
@@ -129,6 +155,7 @@ int wmain(int argc, wchar_t** argv)
         canceled.request_stop();
         requireFailure([&]{ decodePhoto(view / L"Grid.bmp", {800,600}, canceled.get_token()); }, "canceled read accepted");
         std::cout << "PASS T1-05 Large requested, BMP committed, late Large ignored, close invalidated pending request\n";
+        testPhotoEdges();
         catalogTests(root);
         playbackTests(root);
         return 0;
