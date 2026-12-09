@@ -132,7 +132,8 @@ namespace album
     {
     public:
         explicit Catalog(fs::path data) : m_data(std::move(data)) {}
-        Settings initialize(int schemaVersion = 4, std::function<void()> const& beforeUpgradeCommit = {}) const;
+        static constexpr int currentSchema = 6;
+        Settings initialize(int schemaVersion = currentSchema, std::function<void()> const& beforeUpgradeCommit = {}) const;
         Settings settings(std::stop_token stop = {}) const;
         Settings applySettings(Settings const& original, std::vector<RootPath> const& paths,
                                Language language, int defaultDurationMs, std::optional<CoverLayout> covers = {}) const;
@@ -141,6 +142,8 @@ namespace album
         void setSort(Sort sort) const;
         void setDuration(int milliseconds,std::stop_token superseded = {}) const;
         Id generation(std::string const& root) const;
+        bool needsFormatScan(std::string const& root) const;
+        void refreshFormats(Root const& root,std::stop_token stop={}) const;
         std::vector<fs::path> children(std::string const& root,fs::path const& folder,Sort sort,std::stop_token stop = {}) const;
         Id rebuild(Root const& root, std::stop_token stop = {},
                    std::function<void()> const& beforePublish = {}) const;

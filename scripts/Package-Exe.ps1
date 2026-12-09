@@ -30,7 +30,7 @@ try {
     $payload = (New-Item -ItemType Directory -Path (Join-Path $work 'payload')).FullName
     $extensions = '.exe','.dll','.xbf','.pri','.png','.mui','.json','.winmd','.html','.manifest'
     $identity = [Text.StringBuilder]::new()
-    $files = Get-ChildItem -LiteralPath $compiled -Recurse -File | Where-Object { $_.Extension -in $extensions } | Sort-Object FullName
+    $files = Get-ChildItem -LiteralPath $compiled -Recurse -File | Where-Object { $_.Extension -in $extensions -or $_.Name -eq 'ThirdPartyNotices.txt' } | Sort-Object FullName
     foreach ($file in $files) {
         $relative = $file.FullName.Substring($compiled.Length + 1)
         $destination = Join-Path $payload $relative
@@ -39,7 +39,7 @@ try {
         $digest = (Get-FileHash -LiteralPath $destination).Hash
         [void]$identity.AppendLine("$digest $relative")
     }
-    foreach ($name in 'HandsFreeAlbum.exe','Microsoft.UI.Xaml.dll','Microsoft.WindowsAppRuntime.dll','resources.pri','App.xbf','MainWindow.xbf','msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.dll','vcruntime140_1.dll') {
+    foreach ($name in 'HandsFreeAlbum.exe','ThirdPartyNotices.txt','Microsoft.UI.Xaml.dll','Microsoft.WindowsAppRuntime.dll','resources.pri','App.xbf','MainWindow.xbf','msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.dll','vcruntime140_1.dll') {
         if (!(Test-Path -LiteralPath (Join-Path $payload $name) -PathType Leaf)) { throw "Missing runtime file: $name" }
     }
     $sha = [Security.Cryptography.SHA256]::Create()

@@ -31,6 +31,10 @@
 - [x] DEV-011　冊內縮圖隨視窗大小分頁並保留瀏覽位置。放大圖片後可按住滑鼠左鍵拖曳，播放期間照常計時。28 組原生測試、正式 EXE 視窗與滑鼠操作、WinUI 播放回歸及萬圖庫四種排序 120 輪熱讀通過。[0.9.0.0 自動分頁](docs/acceptance/phase-2-library.md#冊內縮圖自動分頁驗收) · [拖曳驗收](docs/acceptance/phase-1-viewer.md#放大後拖曳驗收)
 - [x] DEV-012　看圖時點擊檢視區左緣、右緣切換上一張、下一張。播放時換圖重新計時，邊緣拖曳只移動圖片。29 組原生測試、正式 EXE 滑鼠點擊與拖曳、WinUI 播放回歸通過。[0.10.0.0 點擊驗收](docs/acceptance/phase-1-viewer.md#邊緣點擊換圖驗收) · [播放計時](docs/acceptance/phase-3-playback.md#邊緣點擊與重新計時)
 - [x] REL-001　核對 0.10.0.0 版原始碼、測試、封裝腳本及驗收紀錄。16 份文件的 218 個本機連結均有效，單檔 EXE 的 SHA-256 與驗收紀錄一致。建置產物僅保留在本機。
+- [x] DEV-013　新增 WebP、GIF、SVG 並保留 JPG、JPEG、PNG、BMP。名稱排序依主檔名自然混排，保留冊內修改日期升降序。32 組原生測試、WinUI 與正式 EXE 播放、0.10 升級重開及萬圖庫 120 輪熱讀均通過。[0.11.0.0 看圖](docs/acceptance/phase-1-viewer.md#混合格式看圖驗收) · [索引與排序](docs/acceptance/phase-2-library.md#混合格式索引與排序驗收) · [混合格式播放](docs/acceptance/phase-3-playback.md#混合格式播放驗收)
+- [x] REV-004　審查混合格式讀取及索引升級，修正五項問題。35 組原生測試、11 項單檔 EXE 測試及萬圖庫 120 輪熱讀通過。首次方向鍵測試失敗，增加診斷後兩次完整複驗通過，首次原因未明。[0.11.1.0 審查與複驗](docs/acceptance/review-0.11.1.md)
+- [x] FIX-001　重現並修正焦點切換時桌面測試將方向鍵送錯視窗的問題。兩輪 WinUI 共 18 次換圖、35 組原生測試及 12 項正式 EXE 測試均通過。[方向鍵焦點切換複驗](docs/acceptance/review-0.11.1.md#方向鍵焦點切換複驗)
+- [x] REL-002　0.11.1.0 最終單檔 EXE 在兩個獨立測試環境各通過 12 項驗證。核對 EXE 與 MSIX 雜湊、解碼器來源、文件及提交範圍，建置產物保留在本機。[最終封裝複驗](docs/acceptance/review-0.11.1.md#封裝)
 
 ## 当前工程基线
 

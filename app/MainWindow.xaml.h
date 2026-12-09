@@ -147,7 +147,7 @@ namespace winrt::HandsFreeAlbum::implementation
         void QueueGridResize();
         winrt::fire_and_forget Browse();
         winrt::fire_and_forget EditRoots(bool add);
-        winrt::fire_and_forget Scan(album::Root root);
+        winrt::fire_and_forget Scan(album::Root root,bool formatsOnly=false);
         void DrawPage();
         void SizeTiles();
         void AddTile(std::size_t index,winrt::hstring const& name,album::Kind kind);

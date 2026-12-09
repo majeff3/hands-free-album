@@ -82,7 +82,16 @@ namespace album
                                fileTime(f.ftLastWriteTime),(Id(f.nFileSizeHigh)<<32) | f.nFileSizeLow});
         } while (FindNextFileW(search,&f));
         if (GetLastError() != ERROR_NO_MORE_FILES) winrt::throw_last_error();
-        std::sort(entries.begin(),entries.end(),[](auto const& a,auto const& b) { return nameLess(a.name,b.name); });
+        std::sort(entries.begin(),entries.end(),[](auto const& a,auto const& b) {
+            if (a.directory != b.directory) return a.directory;
+            if (!a.directory)
+            {
+                auto stem = [](std::wstring_view name) { return name.substr(0,name.rfind(L'.')); };
+                auto left = stem(a.name), right = stem(b.name);
+                if (left != right) return nameLess(left,right);
+            }
+            return nameLess(a.name,b.name);
+        });
         return entries;
     }
 

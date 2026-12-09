@@ -60,7 +60,7 @@ namespace winrt::HandsFreeAlbum::implementation
         try
         {
             FileOpenPicker picker(AppWindow().Id());
-            for (auto ext : {L".jpg", L".jpeg", L".png", L".bmp"}) picker.FileTypeFilter().Append(ext);
+            for (auto const& type : album::imageTypes) picker.FileTypeFilter().Append(type.extension);
             auto result = co_await picker.PickSingleFileAsync();
             if (result && !m_closed) OpenPhoto(result.Path().c_str());
         }
@@ -130,12 +130,27 @@ namespace winrt::HandsFreeAlbum::implementation
         {
             if (error.empty())
             {
-                if (!cached) { source=SoftwareBitmapSource(); co_await source.SetBitmapAsync(decoded.bitmap); }
+                BitmapImage animation{nullptr};
+                if (decoded.animatedGif)
+                {
+                    try
+                    {
+                        animation=BitmapImage();
+                        animation.AutoPlay(true);
+                        decoded.animatedGif.Seek(0);
+                        co_await animation.SetSourceAsync(decoded.animatedGif);
+                        if (animation.PixelWidth()>0 && animation.PixelHeight()>0)
+                            decoded.original={double(animation.PixelWidth()),double(animation.PixelHeight())};
+                    }
+                    catch (hresult_error const&) { animation=nullptr; } // Keep the decoded first frame.
+                }
+                if (!animation && !cached) { source=SoftwareBitmapSource(); co_await source.SetBitmapAsync(decoded.bitmap); }
                 if (!m_view.commit(ticket, decoded.original)) co_return;
                 m_path = std::move(path);
                 m_wheelRemainder=0;
                 m_decoded = {double(decoded.bitmap.PixelWidth()), double(decoded.bitmap.PixelHeight())};
-                PhotoImage().Source(source);
+                if (animation) PhotoImage().Source(animation);
+                else PhotoImage().Source(source);
                 if (playbackToken) m_player.displayed(playbackToken);
                 else m_manualDisplayed=m_manualList.current;
                 if (newOrigin)
@@ -219,7 +234,8 @@ namespace winrt::HandsFreeAlbum::implementation
         if (m_path.empty() || m_loading || m_closed || m_inLibrary) co_return;
         auto target = TargetPixels(m_view.percent() / 100.0);
         auto original = m_view.original();
-        auto scale = album::decodeScale(original,target);
+        if (PhotoImage().Source().try_as<BitmapImage>()) co_return;
+        auto scale = album::decodeScale(original,target,album::imageFormat(m_path)==album::ImageFormat::Svg);
         if (m_decoded.width >= std::lround(original.width * scale) &&
             m_decoded.height >= std::lround(original.height * scale)) co_return;
         auto ticket = ++m_qualityTicket;

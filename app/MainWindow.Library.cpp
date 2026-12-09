@@ -128,7 +128,7 @@ namespace winrt::HandsFreeAlbum::implementation
                 settings.sort=album::Sort::NameDesc;
             }
             if (upgradeWarning.empty())
-                for (auto const& root:settings.roots) if (!m_catalog->generation(root.id)) pending.push_back(root);
+                for (auto const& root:settings.roots) if (m_catalog->needsFormatScan(root.id)) pending.push_back(root);
         }
         catch (...) { error=errorText(); }
         co_await ui;
@@ -142,7 +142,7 @@ namespace winrt::HandsFreeAlbum::implementation
         SortBox().IsEnabled(upgradeWarning.empty());
         UpdatePlayControls();
         if (!m_settings.roots.empty() && m_path.empty() && !m_loading && !m_selecting) ShowLibrary(true);
-        for (auto& root:pending) Scan(root);
+        for (auto& root:pending) Scan(root,true);
         if (!upgradeWarning.empty()) ShowError(L"索引升級未完成，可用名稱降序瀏覽。重開後會重試。",upgradeWarning);
 #ifdef ALBUM_DESKTOP_TESTS
         RunDesktopTests();
@@ -594,7 +594,7 @@ namespace winrt::HandsFreeAlbum::implementation
         if (!error.empty()) ShowError(L"無法更新相冊資料夾",error);
     }
 
-    fire_and_forget MainWindow::Scan(album::Root root)
+    fire_and_forget MainWindow::Scan(album::Root root,bool formatsOnly)
     {
         auto life=get_strong();
         if (auto old=m_scans.find(root.id); old!=m_scans.end())
@@ -612,7 +612,11 @@ namespace winrt::HandsFreeAlbum::implementation
         apartment_context ui;
         hstring error;
         co_await resume_background();
-        try { m_catalog->rebuild(root,stop); }
+        try
+        {
+            if (formatsOnly) m_catalog->refreshFormats(root,stop);
+            else m_catalog->rebuild(root,stop);
+        }
         catch (...) { error=errorText(); }
         co_await ui;
         auto current=m_scans.find(root.id);

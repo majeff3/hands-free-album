@@ -50,7 +50,7 @@ PRAGMA user_version=1;
             Statement ver(db,"PRAGMA user_version");
             ver.next();
             auto current=ver.number(0);
-            if (current>4) throw hresult_error(E_FAIL,L"索引版本較新，請更新應用程式。");
+            if (current>Catalog::currentSchema) throw hresult_error(E_FAIL,L"索引版本較新，請更新應用程式。");
             return current;
         }
 
@@ -117,6 +117,16 @@ PRAGMA user_version=1;
                             "CREATE INDEX node_kind_date_desc ON Node(root_id,gen,parent_id,kind,mtime_utc DESC,name_rank ASC);"
                             "DROP INDEX node_name; DROP INDEX node_date_asc; DROP INDEX node_date_desc;"
                             "PRAGMA user_version=4;");
+                if (current<5 && wanted>=5)
+                    db.exec("ALTER TABLE RootState ADD COLUMN format_gen INTEGER;"
+                            "PRAGMA user_version=5;");
+                if (current<6 && wanted>=6)
+                {
+                    // An existing v5 cache may have omitted a BOM-prefixed SVG
+                    // album or stored the wrong GIF canvas or WebP orientation.
+                    if (current==5) db.exec("UPDATE RootState SET format_gen=NULL");
+                    db.exec("PRAGMA user_version=6;");
+                }
                 if (beforeCommit) beforeCommit();
             }
             Statement probe(db,"SELECT active_gen FROM RootState LIMIT 1");
@@ -147,8 +157,8 @@ PRAGMA user_version=1;
         Bytes encodeThumbnail(SoftwareBitmap const& bitmap, fs::path const& name)
         {
             InMemoryRandomAccessStream stream;
-            auto extension = name.extension().native();
-            bool png = CompareStringOrdinal(extension.c_str(),-1,L".png",-1,TRUE)==CSTR_EQUAL;
+            auto format = imageFormat(name);
+            bool png = format != ImageFormat::Jpeg && format != ImageFormat::Bmp;
             auto encoder = BitmapEncoder::CreateAsync(png ? BitmapEncoder::PngEncoderId() : BitmapEncoder::JpegEncoderId(),stream).get();
             encoder.SetSoftwareBitmap(bitmap);
             encoder.FlushAsync().get();
@@ -327,7 +337,9 @@ PRAGMA user_version=1;
                 if (schemaVersion>=3) invalid.bind(3,static_cast<int>(mode));
                 if (invalid.next()) throw hresult_error(E_FAIL,L"索引圖片數或封面不一致。");
                 if (schemaVersion==2) addCovers(db,&root.id,gen);
-                Statement publish(db,"UPDATE RootState SET active_gen=?,last_success=unixepoch() WHERE root_id=?");
+                Statement publish(db,schemaVersion>=5
+                    ? "UPDATE RootState SET active_gen=?1,format_gen=?1,last_success=unixepoch() WHERE root_id=?2"
+                    : "UPDATE RootState SET active_gen=?,last_success=unixepoch() WHERE root_id=?");
                 publish.bind(1,gen); publish.bind(2,root.id); publish.run();
                 tx.commit();
             }
@@ -445,9 +457,24 @@ PRAGMA user_version=1;
         s.bind(1,root); return s.next()?s.number(0):0;
     }
 
+    bool Catalog::needsFormatScan(std::string const& root) const
+    {
+        Connection db(database(),false);
+        Statement s(db,"SELECT 1 FROM RootState WHERE root_id=? AND active_gen=format_gen");
+        s.bind(1,root);
+        return !s.next();
+    }
+
+    void Catalog::refreshFormats(Root const& root,std::stop_token stop) const
+    {
+        FileLock writer(m_data/L"scan.lock",stop);
+        // Another window may have published this root while we waited.
+        if (needsFormatScan(root.id)) build(m_data,database(),root,stop,{});
+    }
+
     Id Catalog::rebuild(Root const& root,std::stop_token stop,std::function<void()> const& beforePublish) const
     {
-        FileLock writer(m_data/L"scan.lock");
+        FileLock writer(m_data/L"scan.lock",stop);
         return build(m_data,database(),root,stop,beforePublish);
     }
 

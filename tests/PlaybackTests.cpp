@@ -31,7 +31,7 @@ namespace
         do {
             auto page=lib.page(root.id,relative,cursor,2,2,mode);
             rows.insert(rows.end(),page.entries.begin(),page.entries.end()); cursor=page.next;
-            require(rows.size()<=5,"cursor repeated a page");
+            require((!cursor || !page.entries.empty()) && Id(rows.size())<=page.total,"cursor repeated a page");
         } while (cursor);
         return rows;
     }
@@ -111,10 +111,74 @@ namespace
     }
 }
 
+static void mixedFormats(fs::path const& fixture, fs::path const& data)
+{
+    Catalog lib(data);
+    lib.initialize(5);
+    auto root=lib.add(fixture/L"F-FORMATS");
+    require(lib.needsFormatScan(root.id),"empty root skipped first scan");
+    auto opens=SourceCounters::originals.load(), full=SourceCounters::fullImages.load();
+    auto gen=lib.rebuild(root);
+    auto albums=lib.page(root.id,{});
+    require(albums.total==5 && !lib.needsFormatScan(root.id) &&
+            scalar(lib.database(),"SELECT count(*) FROM ImageEntry")==5 &&
+            scalar(lib.database(),"SELECT count(*) FROM Thumbnail")==5 &&
+            SourceCounters::originals==opens+9 && SourceCounters::fullImages==full,
+            "format scan missed albums or read beyond five covers and four invalid candidates");
+    for (auto const& row:albums.entries)
+    {
+        require(!row.cover.empty(),"missing single-format cover");
+        if (row.name==L"Fallback") require(row.coverPath.filename()==L"P7.webp","broken cover fallback");
+        if (row.name==L"svg-only" || row.name==L"gif-only" || row.name==L"webp-only")
+            require(row.cover[0]==0x89,"new format cover should use PNG");
+    }
+    using Names=std::vector<fs::path>;
+    Names asc{L"P1.SvG",L"P2.WeBp",L"P2-extra.JPG",L"P3.GiF",L"P4.jpeg",L"P5.BmP",L"P6.jpg",L"P6.png",L"P10.PNG"};
+    Names dateAsc{L"P3.GiF",L"P6.jpg",L"P10.PNG",L"P2-extra.JPG",L"P5.BmP",L"P4.jpeg",L"P6.png",L"P1.SvG",L"P2.WeBp"};
+    Names dateDesc{L"P2.WeBp",L"P1.SvG",L"P4.jpeg",L"P6.png",L"P5.BmP",L"P2-extra.JPG",L"P10.PNG",L"P6.jpg",L"P3.GiF"};
+    std::array<Names,4> expected{Names(asc.rbegin(),asc.rend()),asc,dateAsc,dateDesc};
+    for (int m=0;m<4;++m)
+    {
+        auto mode=static_cast<Sort>(m);
+        auto const& names=expected[m];
+        auto rows=allPages(lib,root,L"Mixed",mode);
+        auto file=root.path/L"Mixed/P2.WeBp";
+        auto list=lib.playlist(file,mode), direct=folderPlaylist(file,mode);
+        require(rows.size()==names.size() && list.paths==direct.paths && list.paths.size()==names.size() &&
+                list.paths.at(list.current)==file && list.current==direct.current,"mixed playlist/selection");
+        for (size_t i=0;i<names.size();++i)
+            require(rows[i].name==names[i].native() && list.paths[i].filename()==names[i],"mixed-format natural/date order");
+        auto cover=lib.loadCover(root,gen,L"Mixed",mode);
+        auto groups=allPages(lib,root,{},mode);
+        require(!cover.empty() && std::any_of(groups.begin(),groups.end(),[&](auto const& row) {
+            return row.name==L"Mixed" && row.cover==cover && row.coverPath.filename()==names.front();
+        }),"mixed cover differs from playback order");
+    }
+    Catalog reopened(data);
+    try { reopened.initialize(6,[]{throw std::runtime_error("abort format correction");}); }
+    catch (std::runtime_error const& e) { require(std::string(e.what())=="abort format correction","unexpected correction failure"); }
+    require(scalar(lib.database(),"PRAGMA user_version")==5 && !lib.needsFormatScan(root.id),
+            "failed correction changed v5 scan marker");
+    reopened.initialize();
+    require(reopened.needsFormatScan(root.id) && reopened.generation(root.id)==gen && reopened.page(root.id,{}).total==5,
+            "old cache must remain readable until the corrected covers are published");
+    reopened.refreshFormats(root);
+    auto corrected=reopened.generation(root.id);
+    auto dirs=SourceCounters::directories.load();
+    // A second window that queued the v5 upgrade before the first one finished.
+    lib.refreshFormats(root);
+    reopened.initialize();
+    require(corrected!=gen && !reopened.needsFormatScan(root.id) && reopened.generation(root.id)==corrected &&
+            SourceCounters::directories==dirs,"format refresh repeated after another publisher or restart");
+    std::cout<<"PASS review v5 cover correction, rollback and queued second window skips a completed scan\n";
+    std::cout<<"PASS T2-16 mixed formats, cover-only indexing, invalid candidates, four orders, paged and direct playlists\n";
+}
+
 void playbackTests(fs::path const& fixture)
 {
     auto id=winrt::Windows::Foundation::GuidHelper::CreateNewGuid();
     auto data=fixture/(L"playback-"+std::wstring(winrt::to_hstring(id)));
+    mixedFormats(fixture,data/L"formats");
     Catalog lib(data);
     auto config=lib.initialize(1);
     require(config.sort==Sort::NameDesc && config.durationMs==3000,"initial preferences");
@@ -149,8 +213,12 @@ void playbackTests(fs::path const& fixture)
     try { lib.initialize(4,[]{throw std::runtime_error("v4 rollback");}); }
     catch(std::runtime_error const& e) { require(std::string(e.what())=="v4 rollback","unexpected migration failure"); }
     require(scalar(lib.database(),"PRAGMA user_version")==3 && lib.page(a.id,{}).total==5,"failed grouping migration changed v3");
+    lib.initialize(4);
+    try { lib.initialize(5,[]{throw std::runtime_error("v5 rollback");}); }
+    catch(std::runtime_error const& e) { require(std::string(e.what())=="v5 rollback","unexpected v5 migration failure"); }
+    require(scalar(lib.database(),"PRAGMA user_version")==4 && lib.page(a.id,{}).total==5,"failed format migration changed v4");
     lib.initialize();
-    require(scalar(lib.database(),"PRAGMA user_version")==4 &&
+    require(scalar(lib.database(),"PRAGMA user_version")==Catalog::currentSchema && lib.needsFormatScan(a.id) && lib.needsFormatScan(b.id) &&
             scalar(lib.database(),"SELECT count(*) FROM ImageEntry")==scalar(lib.database(),"SELECT count(*) FROM (SELECT DISTINCT root_id,gen,image_id FROM Cover)") &&
             scalar(lib.database(),"SELECT count(*) FROM Thumbnail")==scalar(lib.database(),"SELECT count(*) FROM ImageEntry") &&
             lib.page(a.id,{}).total==5 && SourceCounters::directories==foldersBefore && SourceCounters::originals==filesBefore,
@@ -171,6 +239,14 @@ void playbackTests(fs::path const& fixture)
         checkFolderPlan(lib.database(),mode);
     }
     require(foldersBefore+4==SourceCounters::directories && filesBefore==SourceCounters::originals,"album snapshot reused across paging and playback");
+    auto old=lib.generation(b.id);
+    std::stop_source interrupted;
+    try { lib.rebuild(b,interrupted.get_token(),[&]{interrupted.request_stop();}); }
+    catch(winrt::hresult_canceled const&) {}
+    require(lib.needsFormatScan(b.id) && lib.generation(b.id)==old,"failed scan discarded old index or suppressed retry");
+    lib.rebuild(b);
+    require(!lib.needsFormatScan(b.id) && lib.needsFormatScan(a.id),"format upgrade marker must be per root");
+    std::cout<<"PASS T2-17 v5 migration rollback, offline covers, interrupted refresh and per-root publication\n";
     lib.setSort(Sort::DateAsc);
     for (int ms=500;ms<=30000;ms+=500) { lib.setDuration(ms); require(lib.settings().durationMs==ms,"duration persistence"); }
     std::stop_source superseded;
@@ -180,7 +256,7 @@ void playbackTests(fs::path const& fixture)
     require(discarded && lib.settings().durationMs==30000,"superseded duration overwrote the confirmed value");
     auto reopened=Catalog(data).initialize();
     require(reopened.sort==Sort::DateAsc && reopened.durationMs==30000 && reopened.roots[0].id==a.id && reopened.roots[1].id==b.id,"reopened preferences");
-    std::cout<<"PASS T3-01/09 four orders and covers; upgrade rollback and v4 migration without source reads\n";
+    std::cout<<"PASS T3-01/09 four orders and covers, upgrade rollback and v6 migration without source reads\n";
     auto outside=lib.playlist(fixture/L"庫外/Outside2.png",Sort::NameDesc);
     require(outside.paths.at(outside.current+1).filename()==L"Outside1.png","direct-open outside fallback");
     auto mixed=lib.playlist(folder/L"p3.JPG",Sort::NameDesc);

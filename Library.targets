@@ -1,4 +1,5 @@
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="ImageCodecs.targets" />
   <PropertyGroup>
     <AlbumSource>$(MSBuildThisFileDirectory)app\</AlbumSource>
     <SQLiteArchive>$(MSBuildThisFileDirectory)third_party\sqlite\sqlite-amalgamation-3540100.zip</SQLiteArchive>
@@ -11,6 +12,7 @@
   </Target>
   <ItemDefinitionGroup><ClCompile><AdditionalIncludeDirectories>$(AlbumSource);$(SQLiteDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile></ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="$(AlbumSource)ImageCodecs.cpp;$(AlbumSource)SvgValidation.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="$(SQLiteDir)sqlite3.c">
       <PrecompiledHeader>NotUsing</PrecompiledHeader><CompileAs>CompileAsC</CompileAs><WarningLevel>TurnOffAllWarnings</WarningLevel>
       <PreprocessorDefinitions>SQLITE_OMIT_LOAD_EXTENSION;SQLITE_DQS=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>

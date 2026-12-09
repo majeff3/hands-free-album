@@ -1,4 +1,5 @@
 #include "ImageLoader.h"
+#include "Catalog.h"
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <windows.h>
@@ -77,6 +78,89 @@ void testPhotoEdges()
     std::cout << "PASS T1-08 viewport edges, narrow and wide windows, pointer jitter and drag cancellation\n";
 }
 
+static void codecReviewTests(fs::path const& root)
+{
+    auto probes=root/L"F-CODECS";
+    auto checkOrientation=[&](fs::path const& path,int orientation) {
+        // Four distinguishable quadrants in source order: red, green, blue, white.
+        constexpr char const* expected[]={"","RGBW","GRWB","WBGR","BWRG","RBGW","BRWG","WGBR","GWRB"};
+        for (bool thumb : {false,true})
+        {
+            auto photo=thumb ? decodeThumbnail(path) : decodePhoto(path,{300,240});
+            auto w=photo.bitmap.PixelWidth(), h=photo.bitmap.PixelHeight();
+            bool swap=orientation>=5;
+            require(photo.original.width==(swap?200:400) && photo.original.height==(swap?400:200) &&
+                    w==(thumb?(swap?128:256):(swap?120:300)) && h==(thumb?(swap?256:128):(swap?240:150)),
+                    "WebP EXIF dimensions or target scale");
+            Buffer pixels(w*h*4);
+            photo.bitmap.CopyToBuffer(pixels);
+            std::string corners;
+            for (int y : {h/4,3*h/4}) for (int x : {w/4,3*w/4})
+            {
+                auto p=pixels.data()+(y*w+x)*4;
+                corners+=p[2]>220 ? (p[1]>220?'W':'R') : (p[1]>220?'G':'B');
+            }
+            require(corners==expected[orientation],"WebP EXIF transformed pixels");
+        }
+    };
+    for (int i=1;i<=8;++i) checkOrientation(probes/("orientation"+std::to_string(i)+".webp"),i);
+    checkOrientation(probes/L"little.webp",6);
+    checkOrientation(probes/L"bad-offset.webp",1);
+    std::cout<<"PASS review WebP EXIF orientations 1-8, both byte orders, invalid offsets, scaled images and thumbnails\n";
+
+    for (bool thumb : {false,true})
+    {
+        auto photo=thumb ? decodeThumbnail(probes/L"offset.gif") : decodePhoto(probes/L"offset.gif",{120,90});
+        int w=thumb ? 240 : 120, h=thumb ? 180 : 90;
+        require(photo.original.width==240 && photo.original.height==180 &&
+                photo.bitmap.PixelWidth()==w && photo.bitmap.PixelHeight()==h,"GIF logical screen size");
+        Buffer pixels(w*h*4);
+        photo.bitmap.CopyToBuffer(pixels);
+        auto red=[&](int x,int y){ auto p=pixels.data()+4*(y*w+x); return p[2]>240 && p[3]==255; };
+        require(red(w/4,h/6) && red(3*w/4-1,h/2-1) && !red(w/4-1,h/6) && !red(3*w/4,h/2),
+                "GIF first rectangle origin and bounds");
+    }
+    std::cout<<"PASS review GIF logical screen, first rectangle placement and scaling\n";
+}
+
+static void imageFormatTests(fs::path const& root)
+{
+    auto mixed=root/L"F-FORMATS/Mixed";
+    auto probes=root/L"F-CODECS";
+    auto checkRed=[](DecodedPhoto const& photo,int w,int h,int alpha,bool transparent) {
+        require(photo.bitmap.PixelWidth()==w && photo.bitmap.PixelHeight()==h,"codec target dimensions");
+        Buffer bytes(w*h*4);
+        photo.bitmap.CopyToBuffer(bytes);
+        auto center=bytes.data()+4*((h/2)*w+w/2);
+        require(center[0]<5 && center[1]<5 && std::abs(int(center[2])-alpha)<5 && center[3]==alpha,
+                "incorrect BGRA pixels or alpha premultiplication");
+        if (transparent) require(bytes.data()[3]==0,"transparent corner lost");
+    };
+    auto vector=decodePhoto(mixed/L"P1.SvG",{800,600});
+    require(vector.original.width==160 && vector.original.height==80,"SVG viewBox");
+    checkRed(vector,800,400,255,true);
+    for (auto name:{L"bom.svg",L"comment.svg",L"doctype.svg",L"reuse.svg"})
+        checkRed(decodeThumbnail(probes/name),256,128,255,true);
+    checkRed(decodeThumbnail(mixed/L"P1.SvG"),256,128,255,true);
+    checkRed(decodePhoto(mixed/L"P2.WeBp",{640,320}),640,320,128,true);
+    checkRed(decodeThumbnail(mixed/L"P2.WeBp"),256,128,128,true);
+    checkRed(decodeThumbnail(probes/L"animated.webp"),256,128,255,false);
+    checkRed(decodeThumbnail(root/L"F-FORMATS/Fallback/P7.webp"),256,128,255,false);
+    auto gif=decodePhoto(mixed/L"P3.GiF",{800,600});
+    require(gif.animatedGif && !decodeThumbnail(mixed/L"P3.GiF").animatedGif &&
+            !decodePhoto(probes/L"static.gif",{800,600}).animatedGif,"GIF animation input selection");
+    checkRed(gif,320,160,255,false);
+    auto external=decodePhoto(probes/L"external.svg",{80,40});
+    Buffer pixels(80*40*4);
+    external.bitmap.CopyToBuffer(pixels);
+    require(std::all_of(pixels.data(),pixels.data()+80*40*4,[](auto byte){return byte==0;}),"SVG read external image");
+    for (auto file:{probes/L"entity.svg",probes/L"nested.svg",probes/L"cycle.svg",probes/L"expanded.svg",
+                   root/L"F-FORMATS/Fallback/P11.svg",
+                   root/L"F-FORMATS/Fallback/P10.gif",root/L"F-FORMATS/Fallback/P9.svg",root/L"F-FORMATS/Fallback/P8.webp"})
+        requireFailure([&]{decodeThumbnail(file);},"invalid cover candidate accepted");
+    std::cout << "PASS T1-09 SVG rasterization and isolation, WebP variants, GIF animation input and BGRA transparency\n";
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     try
@@ -85,9 +169,11 @@ int wmain(int argc, wchar_t** argv)
         if (argc==3 && std::wstring_view(argv[1])==L"--plans") return reportPlans(argv[2]);
         if (argc==4 && std::wstring_view(argv[1])==L"--crash-at-publish") return crashBeforePublish(argv[2],argv[3]);
         if (argc==4 && (std::wstring_view(argv[1])==L"--build-perf" || std::wstring_view(argv[1])==L"--build-v1-perf"))
-            return buildPerformanceCatalog(fs::absolute(argv[2]),fs::absolute(argv[3]),std::wstring_view(argv[1])==L"--build-v1-perf"?1:3);
+            return buildPerformanceCatalog(fs::absolute(argv[2]),fs::absolute(argv[3]),std::wstring_view(argv[1])==L"--build-v1-perf"?1:Catalog::currentSchema);
         if (argc != 2) throw std::runtime_error("Pass the small test fixture directory.");
         auto root = fs::absolute(argv[1]);
+        codecReviewTests(root);
+        imageFormatTests(root);
         auto view = root / L"F-VIEW";
         auto wide = decodePhoto(view / L"Wide.JPG", {800,600});
         auto portrait = decodePhoto(view / L"Portrait.jpeg", {800,600});
@@ -160,7 +246,7 @@ int wmain(int argc, wchar_t** argv)
         playbackTests(root);
         return 0;
     }
-    catch (winrt::hresult_error const& e) { std::wcerr << e.message().c_str() << L"\n"; }
+    catch (winrt::hresult_error const& e) { std::cerr << std::hex << unsigned(e.code()) << " " << winrt::to_string(e.message()) << "\n"; }
     catch (std::exception const& e) { std::cerr << e.what() << "\n"; }
     return 1;
 }

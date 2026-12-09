@@ -14,14 +14,11 @@ inline std::wstring testVariable(wchar_t const* name)
 
 inline HWND testInputWindow()
 {
-    static thread_local HWND input{};
-    auto belongsToTest=[](HWND window) {
-        DWORD owner{};
-        return window && GetWindowThreadProcessId(window,&owner) && owner==GetCurrentProcessId();
-    };
-    if (auto focus=GetFocus(); belongsToTest(focus)) input=focus;
-    // The desktop may change foreground windows during a timing run. Keep targeting the same input site.
-    if (!belongsToTest(input)) throw std::runtime_error("could not locate this test window's WinUI input site");
+    // One viewer per test process. The first shortcut verifies this site via PreviewKeyUp.
+    // A transient native child can own focus without routing key messages to XAML.
+    static thread_local HWND const input=GetFocus();
+    if (!input || GetWindowThreadProcessId(input,nullptr)!=GetCurrentThreadId())
+        throw std::runtime_error("the test viewer's WinUI input site is unavailable");
     return input;
 }
 

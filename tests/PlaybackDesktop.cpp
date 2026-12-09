@@ -24,6 +24,23 @@ using Clock=album::Playback::Clock;
 namespace
 {
     void check(bool ok,char const* text) { if (!ok) throw std::runtime_error(text); }
+    // Simulate a native control briefly taking focus while the test posts a key.
+    struct TemporaryFocus
+    {
+        HWND previous{GetFocus()};
+        HWND child{CreateWindowExW(0,L"STATIC",L"",WS_CHILD,0,0,1,1,
+                                   GetAncestor(testInputWindow(),GA_ROOT),nullptr,GetModuleHandleW(nullptr),nullptr)};
+        TemporaryFocus()
+        {
+            check(child!=nullptr,"failed to create the temporary focus target");
+            SetFocus(child);
+        }
+        ~TemporaryFocus()
+        {
+            if (GetFocus()==child) SetFocus(previous);
+            DestroyWindow(child);
+        }
+    };
     IAsyncAction waitUntil(std::function<bool()> ready,std::source_location where=std::source_location::current())
     {
         apartment_context ui;
@@ -323,6 +340,8 @@ namespace winrt::HandsFreeAlbum::implementation
         auto folder=root.path/L"行程/卷3";
         std::ofstream trace(output/L"actions.csv",std::ios::binary);
         trace<<"sort,action,event,file,ms,session,request\n"<<std::fixed<<std::setprecision(3);
+        std::ofstream keys(output/L"key-delivery.csv",std::ios::binary);
+        keys<<"session,sort,action,sent_ms,key_up_ms,before,after,target,shown_ms,due_ms\n"<<std::fixed<<std::setprecision(3);
         auto log=[&](int mode,std::string action) {
             for(auto const& e:m_playEvents)
                 trace<<mode<<','<<action<<','<<e.event<<','<<to_string(e.path.filename().native())<<','
@@ -344,6 +363,30 @@ namespace winrt::HandsFreeAlbum::implementation
                   PostMessageW(focus,WM_MOUSEWHEEL,MAKEWPARAM(0,static_cast<WORD>(delta)),MAKELPARAM(point.x,point.y)),
                   "could not post wheel over the test image");
         };
+        auto mixed=fixture/L"F-FORMATS/Mixed";
+        co_await open(mixed/L"P1.SvG");
+        auto fitted=m_decoded.width;
+        wheel(240);
+        co_await waitUntil([&,this]{return m_view.percent()==150 && m_decoded.width>fitted;});
+        co_await saveView(Shell(),output/L"mixed-svg-150.png"); co_await ui;
+        postTestKey(VK_LEFT);
+        co_await waitUntil([this]{return !m_loading && m_path.filename()==L"P2.WeBp";});
+        check(m_view.percent()==100,"WebP did not fit after a zoomed SVG");
+        co_await saveView(Shell(),output/L"mixed-webp.png"); co_await ui;
+        co_await open(mixed/L"P10.PNG");
+        co_await begin(500);
+        co_await waitUntil([this]{
+            auto gif=PhotoImage().Source().try_as<BitmapImage>();
+            return m_path.filename()==L"P3.GiF" && gif && gif.IsAnimatedBitmap() && gif.IsPlaying();
+        });
+        check(m_player.active(),"GIF replaced the album playback clock");
+        co_await waitHeld();
+        std::vector<fs::path> shownFormats;
+        for (auto const& event:m_playEvents)
+            if (event.event=="shown") shownFormats.push_back(event.path.filename());
+        check(shownFormats==std::vector<fs::path>{L"P10.PNG",L"P6.png",L"P6.jpg",L"P5.BmP",L"P4.jpeg",
+              L"P3.GiF",L"P2-extra.JPG",L"P2.WeBp",L"P1.SvG"},"mixed-format playback order");
+        log(0,"mixed-formats"); StopPlayback();
         auto outside=fixture/L"庫外";
         co_await open(outside/L"Outside2.png");
         postTestKey(VK_RIGHT);
@@ -431,19 +474,55 @@ namespace winrt::HandsFreeAlbum::implementation
                 check(shown<order.size() && e.path.filename()==order[shown++].name,"playback diverged from displayed list");
             }
             check(shown==5,"complete playback through all five images"); log(mode,"full"); StopPlayback();
-            for(int direction:{-1,1})
+            for(std::string action:{"left","right","focus-left"})
             {
+                bool switchFocus=action=="focus-left";
+                if (switchFocus && mode!=static_cast<int>(album::Sort::DateAsc)) continue;
+                int direction=action=="right" ? 1 : -1;
                 auto initial=(mode<2?L"P3.jpg":L"P1.jpg"); co_await open(folder/initial);
                 auto index=std::find_if(order.begin(),order.end(),[&](auto const& r){return r.name==initial;})-order.begin();
                 co_await begin(2000);
                 co_await resume_after(direction<0?1500ms:1900ms); co_await ui;
                 check(m_playEvents.size()==1,"first image expired before the arrow");
-                pressArrow(direction);
+                // PostMessage success only means queued. Observe the routed key release and
+                // the actual target selected by the matching key-down before the old timer fires.
+                unsigned releases=0;
+                std::optional<PlayEvent> received;
+                auto listener=Shell().PreviewKeyUp(auto_revoke,[&](auto&&,Input::KeyRoutedEventArgs const& args) {
+                    if (args.Key()!=(direction<0 ? Windows::System::VirtualKey::Left : Windows::System::VirtualKey::Right)) return;
+                    ++releases;
+                    if (m_player.active()) received=PlayEvent{Clock::now(),"key-up",m_player.target(),m_player.token()};
+                });
+                if (switchFocus)
+                {
+                    TemporaryFocus focus;
+                    check(GetFocus()==focus.child,"temporary input site did not receive focus");
+                    pressArrow(direction);
+                }
+                else pressArrow(direction);
                 co_await waitUntil([this]{return m_playEvents.size()>=4;});
                 auto adjacent=index+direction;
                 auto const& jump=m_playEvents[2];
                 auto const& next=m_playEvents[3];
-                check(jump.event=="shown" && jump.path.filename()==order.at(adjacent).name,"wrong adjacent image on desktop");
+                auto elapsed=[&](Clock::time_point time) {
+                    return std::chrono::duration<double,std::milli>(time-m_playEvents.front().time).count();
+                };
+                auto before=m_playEvents.front().request;
+                keys<<session<<','<<mode<<','<<action<<','<<elapsed(m_playEvents[1].time)<<',';
+                if (received) keys<<elapsed(received->time)<<','<<before<<','<<received->request<<','<<to_string(received->path.filename().native());
+                else keys<<','<<before<<",,";
+                keys<<','<<elapsed(jump.time)<<','<<elapsed(next.time)<<'\n';
+                keys.flush();
+                check(bool(keys),"could not save key delivery evidence");
+                if (releases!=1 || !received || received->request!=before+1 || received->path!=jump.path ||
+                    jump.request!=received->request || jump.event!="shown" || jump.path.filename()!=order.at(adjacent).name)
+                {
+                    log(mode,"failed-"+action);
+                    throw hresult_error(E_FAIL,L"Arrow "+to_hstring(action)+L" in sort "+to_hstring(mode)+
+                        L", routed releases "+to_hstring(releases)+
+                        L". Expected "+hstring(order.at(adjacent).name)+L", observed "+
+                        to_hstring(jump.event)+L" "+jump.path.filename().native());
+                }
                 check(next.path==jump.path && next.time-jump.time>=2000ms,"shortened dwell after manual jump");
                 if (static_cast<size_t>(adjacent+1)<order.size()) {
                     check(next.event=="expired","did not resume after manual jump");
@@ -451,7 +530,7 @@ namespace winrt::HandsFreeAlbum::implementation
                     check(m_playEvents[4].event=="shown" && m_playEvents[4].path.filename()==order.at(adjacent+1).name,
                           "wrong successor after keyboard jump");
                 } else check(next.event=="held" && m_player.holding(),"did not hold at last after keyboard jump");
-                log(mode,direction<0?"left":"right"); StopPlayback();
+                log(mode,action); StopPlayback();
             }
         }
         ShowLibrary(true); SortBox().SelectedIndex(0);

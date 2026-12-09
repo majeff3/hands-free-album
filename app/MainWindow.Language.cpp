@@ -85,7 +85,7 @@ namespace winrt::HandsFreeAlbum::implementation
             {L"無法辨識或解碼圖片，檔案可能已損壞。", L"无法识别或解码图片，文件可能已损坏。", L"Could not decode the image. The file may be damaged."},
             {L"找不到檔案，圖片可能已移動。", L"找不到文件，图片可能已移动。", L"File not found. The image may have moved."},
             {L"沒有讀取這張圖片的權限。", L"没有读取这张图片的权限。", L"Permission to read this image was denied."},
-            {L"僅支援 JPEG、PNG 與 BMP 圖片。", L"仅支持 JPEG、PNG 和 BMP 图片。", L"Only JPEG, PNG and BMP images are supported."},
+            {L"僅支援 JPG、JPEG、PNG、WebP、GIF、SVG 與 BMP 圖片。", L"仅支持 JPG、JPEG、PNG、WebP、GIF、SVG 和 BMP 图片。", L"Supported images include JPG, JPEG, PNG, WebP, GIF, SVG and BMP."},
             {L"圖片內容的格式不受支援。", L"图片内容的格式不受支持。", L"This image format is unsupported."},
             {L"無效的圖片尺寸。", L"无效的图片尺寸。", L"Invalid image dimensions."},
             {L"目前圖片已移動，請重新選圖。", L"当前图片已移动，请重新选图。", L"The image has moved. Select it again."},

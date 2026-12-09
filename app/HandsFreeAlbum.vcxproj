@@ -66,6 +66,9 @@
     <Manifest Include="app.manifest" />
     <ResourceCompile Include="HandsFreeAlbum.rc" Condition="'$(AlbumStandalone)'=='true'" />
     <Image Include="Assets\*.png" />
+    <Content Include="..\third_party\codecs\ThirdPartyNotices.txt">
+      <Link>ThirdPartyNotices.txt</Link><DeploymentContent>true</DeploymentContent><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
     <ApplicationDefinition Include="App.xaml" />
     <Page Include="MainWindow.xaml" />
     <Midl Include="MainWindow.idl"><DependentUpon>MainWindow.xaml</DependentUpon></Midl>

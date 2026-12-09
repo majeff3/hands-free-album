@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 單元 | 以 C++ 測試排序、視窗尺寸計算與播放控制器。注入單調時鐘、可手動交付的計時回呼與解碼結果 | 比較具體尺寸、圖片身分、有序清單及毫秒時間線 |
 | 整合 | 在獨立的本機應用資料目錄，以真實 NTFS 測試樹、圖片解碼器和磁碟上的 SQLite 執行。另注入列舉、寫入及發佈失敗 | 檢查關閉重開後的資料、版本指標、縮圖、讀取計數及查詢計畫 |
-| Windows 桌面 | 安裝當次 Release x64 MSIX，以一般使用者操作真實 WinUI 視窗、選擇器、拖桿及實體或 UI 自動化鍵盤輸入 | 保存顯示內容、焦點行為、事件時間線及效能原始樣本 |
+| Windows 桌面 | 以一般使用者開啟當次 Release x64 的單檔 EXE 或開發用 MSIX，操作真實 WinUI 視窗、選擇器、拖桿及實體或 UI 自動化鍵盤輸入。計時使用隔離的 WinUI 桌面測試版 | 保存顯示內容、焦點行為、事件時間線及效能原始樣本 |
 
 記錄 Windows 11 版本、CPU、RAM、磁碟、螢幕縮放、建置提交、SDK 與 SQLite 版本。每個會變動檔案或設定的案例使用新建或複製的測試樹，初始設定為空。權限、離線及刪檔測試僅作用於該次測試資料。
 
@@ -91,6 +91,19 @@ print(base)
 | 名稱升序 | 1、2、3、4、10 | 1、2、3、4、10 | P1.jpg |
 | 修改日期升序 | 10、2、4、3、1 | 2、4、10、1、3 | P2.jpg |
 | 修改日期降序 | 1、3、2、4、10 | 3、1、4、10、2 | P3.jpg |
+
+## 混合格式資料集
+
+用 `python tests/fixtures.py --parent build/qa` 建立隔離測試資料。Pillow 需能寫入 WebP。`F-FORMATS` 有五冊，分別為 Mixed、三個只含一種新格式的相冊，以及優先候選檔損壞的 Fallback。另用 `F-CODECS` 檢查動畫 WebP、單幀 GIF、外部圖片與 XML 實體。原有的 `F-LIB` 冊數及張數保持不變。
+
+| Mixed 排序 | 冊內順序，最前一張為封面 |
+| --- | --- |
+| 名稱升序 | P1.SvG、P2.WeBp、P2-extra.JPG、P3.GiF、P4.jpeg、P5.BmP、P6.jpg、P6.png、P10.PNG |
+| 名稱降序 | P10.PNG、P6.png、P6.jpg、P5.BmP、P4.jpeg、P3.GiF、P2-extra.JPG、P2.WeBp、P1.SvG |
+| 修改日期升序 | P3.GiF、P6.jpg、P10.PNG、P2-extra.JPG、P5.BmP、P4.jpeg、P6.png、P1.SvG、P2.WeBp |
+| 修改日期降序 | P2.WeBp、P1.SvG、P4.jpeg、P6.png、P5.BmP、P2-extra.JPG、P10.PNG、P6.jpg、P3.GiF |
+
+兩種日期排序下，同時間的 `P4.jpeg` 都排在 `P6.png` 前面。名稱升序時 `P2.WeBp` 必須在 `P2-extra.JPG` 前面，可驗證副檔名前的句點沒有影響主檔名順序。旁檔 `P99.txt` 不入列。
 
 ## 大型資料集
 

@@ -1,0 +1,46 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <CodecSources>$(MSBuildThisFileDirectory)third_party\codecs\</CodecSources>
+    <WebPArchive>$(CodecSources)libwebp-1.6.0.zip</WebPArchive>
+    <LunaArchive>$(CodecSources)lunasvg-3.5.0.zip</LunaArchive>
+    <WebPDir>$(IntDir)codecs\libwebp-1.6.0\</WebPDir>
+    <LunaDir>$(IntDir)codecs\lunasvg-3.5.0\</LunaDir>
+  </PropertyGroup>
+  <Target Name="PrepareAlbumCodecs" BeforeTargets="PrepareForBuild"
+          Inputs="$(WebPArchive);$(LunaArchive);$(MSBuildThisFileFullPath)"
+          Outputs="$(IntDir)codecs\verified.stamp">
+    <GetFileHash Files="$(WebPArchive)" Algorithm="SHA256"><Output TaskParameter="Hash" PropertyName="WebPHash"/></GetFileHash>
+    <GetFileHash Files="$(LunaArchive)" Algorithm="SHA256"><Output TaskParameter="Hash" PropertyName="LunaHash"/></GetFileHash>
+    <Error Condition="'$(WebPHash)' != '7A89BB7A6A0C30B5C0F521C2673635381B4E7C916585F4A1F702D3B47F15D5E5'" Text="libwebp archive checksum mismatch."/>
+    <Error Condition="'$(LunaHash)' != 'F9E5D601DB3191610939CB7D95A1E17A9F11B7BF04B18C978D498204E7B82D5C'" Text="LunaSVG archive checksum mismatch."/>
+    <Unzip SourceFiles="$(WebPArchive);$(LunaArchive)" DestinationFolder="$(IntDir)codecs"/>
+    <Touch Files="$(IntDir)codecs\verified.stamp" AlwaysCreate="true"/>
+  </Target>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(WebPDir);$(WebPDir)src;$(LunaDir)include;$(LunaDir)plutovg\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>LUNASVG_BUILD_STATIC;PLUTOVG_BUILD_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <!-- Explicit units also work on the first build, before the archives have been extracted. -->
+  <ItemGroup>
+    <WebPUnit Include="alpha_dec;buffer_dec;frame_dec;idec_dec;io_dec;quant_dec;tree_dec;vp8_dec;vp8l_dec;webp_dec" Folder="dec"/>
+    <WebPUnit Include="demux" Folder="demux"/>
+    <WebPUnit Include="bit_reader_utils;color_cache_utils;filters_utils;huffman_utils;palette;quant_levels_dec_utils;random_utils;rescaler_utils;thread_utils;utils" Folder="utils"/>
+    <WebPUnit Include="alpha_processing;cpu;dec;dec_clip_tables;filters;lossless;rescaler;upsampling;yuv" Folder="dsp"/>
+    <WebPUnit Include="alpha_processing_sse2;dec_sse2;filters_sse2;lossless_sse2;rescaler_sse2;upsampling_sse2;yuv_sse2" Folder="dsp"/>
+    <WebPUnit Include="alpha_processing_sse41;dec_sse41;lossless_sse41;upsampling_sse41;yuv_sse41;lossless_avx2" Folder="dsp"/>
+    <PlutoUnit Include="blend;canvas;font;ft-math;ft-raster;ft-stroker;matrix;paint;path;rasterize;surface"/>
+    <LunaUnit Include="graphics;lunasvg;svgelement;svggeometryelement;svglayoutstate;svgpaintelement;svgparser;svgproperty;svgrenderstate;svgtextelement"/>
+    <ClCompile Include="@(WebPUnit->'$(WebPDir)src\%(Folder)\%(Identity).c');@(PlutoUnit->'$(LunaDir)plutovg\source\plutovg-%(Identity).c')">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader><CompileAs>CompileAsC</CompileAs><LanguageStandard_C>stdc11</LanguageStandard_C>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="@(LunaUnit->'$(LunaDir)source\%(Identity).cpp')">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader><WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <!-- Only the SVG renderer sees the replacement. Never follow a file or UNC image href. -->
+      <PreprocessorDefinitions>plutovg_surface_load_from_image_file=album_block_external_image;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemGroup>
+</Project>

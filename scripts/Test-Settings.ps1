@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([Parameter(Mandatory)][string] $Executable,[switch] $Mouse,[switch] $Pan,[switch] $Edges)
+param([Parameter(Mandatory)][string] $Executable,[switch] $Mouse,[switch] $Pan,[switch] $Edges,[string] $Formats)
 
 $ErrorActionPreference='Stop'
 $exe=(Resolve-Path -LiteralPath $Executable).Path
@@ -16,6 +16,13 @@ $config=Join-Path $data 'settings.json'
 foreach ($name in 'Alpha\Branch\Same\Same\Leaf','Alpha\Branch\Same\MarkerOne','Alpha\Branch\MarkerBranch','Alpha\Album2','Alpha\Album1','Gamma') {
     $folder=[IO.Directory]::CreateDirectory((Join-Path $qa $name))
     [IO.File]::Copy((Join-Path $repo 'app\Assets\Album150.png'),(Join-Path $folder.FullName 'Page.png'))
+}
+if ($Formats) {
+    $mixed=Join-Path (Resolve-Path -LiteralPath $Formats).Path 'F-FORMATS\Mixed'
+    $photos='P10.PNG','P6.png','P6.jpg','P5.BmP','P4.jpeg','P3.GiF','P2-extra.JPG','P2.WeBp','P1.SvG'
+    foreach ($name in $photos) {
+        [IO.File]::Copy((Join-Path $mixed $name),(Join-Path $qa "Gamma\$name"))
+    }
 }
 $leaf=Join-Path $qa 'Alpha\Branch\Same\Same\Leaf'
 $longName='測試長路徑影集名稱'*8
@@ -140,6 +147,15 @@ public static class AlbumSettingsPicker {
         if (!PostMessage(target,0x100,new IntPtr(27),new IntPtr(0x10001)) ||
             !PostMessage(target,0x101,new IntPtr(27),new IntPtr(unchecked((int)0xc0010001))))
             throw new InvalidOperationException("Could not send Esc to the test window.");
+    }
+    [DllImport("user32.dll")] static extern uint MapVirtualKey(uint key, uint kind);
+    public static void Arrow(IntPtr window, bool right) {
+        var target=Focused(window);
+        uint key=right ? 0x27u : 0x25u;
+        uint down=0x01000001u | (MapVirtualKey(key,0)<<16);
+        if (!PostMessage(target,0x100,new IntPtr((int)key),new IntPtr((int)down)) ||
+            !PostMessage(target,0x101,new IntPtr((int)key),new IntPtr(unchecked((int)(down | 0xc0000000u)))))
+            throw new InvalidOperationException("Could not send an arrow to the test window.");
     }
     public static void Wheel(IntPtr window, int x, int y, int delta, bool horizontal) {
         IntPtr result;
@@ -754,6 +770,29 @@ try {
     (Range 'Duration').SetValue(2.5)
     Click 'StartPlayback'
     [void](Wait-For 'session override saved independently' { $s=Read-Preferences; $s.durationMs -eq 2500 -and $s.defaultDurationMs -eq 500 })
+    if ($Formats) {
+        foreach ($name in $photos) { Wait-Photo $name }
+        $notice=Join-Path (Split-Path $app.Path) 'ThirdPartyNotices.txt'
+        if ((Get-FileHash -LiteralPath $notice).Hash -ne (Get-FileHash -LiteralPath (Join-Path $repo 'third_party\codecs\ThirdPartyNotices.txt')).Hash) {
+            throw 'Missing or stale image codec notices in standalone runtime'
+        }
+        Write-Output 'PASS packaged viewer playback through all seven extensions in mixed natural order and codec notices'
+        [AlbumSettingsPicker]::Arrow($app.MainWindowHandle,$false)
+        Wait-Photo 'P2.WeBp'
+        $fromLeft=[Diagnostics.Stopwatch]::StartNew()
+        [AlbumSettingsPicker]::Arrow($app.MainWindowHandle,$false)
+        Wait-Photo 'P2-extra.JPG'
+        Start-Sleep -Milliseconds 700
+        $fromRight=[Diagnostics.Stopwatch]::StartNew()
+        [AlbumSettingsPicker]::Arrow($app.MainWindowHandle,$true)
+        Wait-Photo 'P2.WeBp'
+        if ($fromLeft.ElapsedMilliseconds -ge 2500) { throw 'Right arrow did not advance before automatic playback' }
+        Wait-Photo 'P1.SvG'
+        $elapsed=$fromRight.ElapsedMilliseconds
+        if ($elapsed -lt 2500) { throw 'Playback did not reset its deadline after the right arrow' }
+        [void](Control 'StopPlayback')
+        Write-Output "PASS packaged playback across SVG, WebP and JPG with left/right keys, automatic advance after $elapsed ms"
+    }
     Click 'StopPlayback'
     Click 'Settings'
     if ((Range 'DefaultDuration').Current.Value -ne 0.5) { throw 'Temporary playback override changed default' }
