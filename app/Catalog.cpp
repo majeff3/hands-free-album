@@ -498,7 +498,7 @@ PRAGMA user_version=1;
         result.album=node.number(1)!=0;
         result.total=node.number(2);
         if (compact && result.album) { sourceAlbum=node.number(0); return result; }
-        if (after && after->files) { after.reset(); result.restarted=true; }
+        if (after && (after->files || after->imageBookmark)) { after.reset(); result.restarted=true; }
         int limit=std::clamp(result.album ? imageLimit : folderLimit,1,(std::numeric_limits<int>::max)()-1);
         std::string select=result.album ?
             "SELECT 2,n.relative_path,n.name,0,n.image_id,n.name_rank,n.mtime_utc,NULL,NULL FROM ImageEntry n WHERE n.root_id=?1 AND n.gen=?2 AND n.album_id=?3"
@@ -571,9 +571,10 @@ PRAGMA user_version=1;
         auto root=std::find_if(roots.begin(),roots.end(),[&](auto const& item){ return item.id==rootId; });
         if (root==roots.end()) return {};
         auto files=albumFiles(*root,result.generation,sourceAlbum,relative,sort,stop,after ? after->files : nullptr);
-        if (after && after->files!=files) result.restarted=true;
         result.total=static_cast<Id>(files->entries.size());
+        if (after && (after->imageBookmark ? after->rank<0 || after->rank>=result.total : after->files!=files)) result.restarted=true;
         auto offset=after && !result.restarted ? std::clamp<Id>(after->rank,0,result.total) : 0;
+        if (after && after->imageBookmark) offset-=offset%std::max(imageLimit,1);
         result.imageStart=Cursor{result.generation,offset,0,files,Kind::Image};
         auto end=std::min(result.total,offset+std::max(imageLimit,1));
         for (Id i=offset;i<end;++i)

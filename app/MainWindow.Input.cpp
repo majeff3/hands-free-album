@@ -1,8 +1,11 @@
 #include "pch.h"
 #include "MainWindow.xaml.h"
 #include <winrt/Microsoft.UI.Input.h>
+#include <winrt/Microsoft.UI.Interop.h>
 #include <winrt/Windows.System.h>
+#include <commctrl.h>
 #include <utility>
+#pragma comment(lib,"comctl32.lib")
 
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
@@ -12,12 +15,29 @@ using Windows::System::VirtualKey;
 
 namespace winrt::HandsFreeAlbum::implementation
 {
+    LRESULT CALLBACK MainWindow::NavigationMessage(HWND window,UINT message,WPARAM wParam,LPARAM lParam,
+                                                   UINT_PTR subclass,DWORD_PTR data)
+    {
+        if (message==WM_APPCOMMAND)
+        {
+            auto command=GET_APPCOMMAND_LPARAM(lParam);
+            if ((command==APPCOMMAND_BROWSER_BACKWARD || command==APPCOMMAND_BROWSER_FORWARD) &&
+                reinterpret_cast<MainWindow*>(data)->MoveLibraryHistory(command==APPCOMMAND_BROWSER_FORWARD)) return TRUE;
+        }
+        if (message==WM_NCDESTROY) RemoveWindowSubclass(window,NavigationMessage,subclass);
+        return DefSubclassProc(window,message,wParam,lParam);
+    }
+
     void MainWindow::SetupShortcuts()
     {
+        auto hwnd=Microsoft::UI::GetWindowFromWindowId(AppWindow().Id());
+        check_bool(SetWindowSubclass(hwnd,NavigationMessage,1,reinterpret_cast<DWORD_PTR>(this)));
+        Closed([hwnd](auto&&,auto&&){ RemoveWindowSubclass(hwnd,NavigationMessage,1); });
         Shell().PreviewKeyDown([this](auto&&,Input::KeyRoutedEventArgs const& args) {
             if (m_inSettings)
             {
-                if (args.Key()==VirtualKey::Escape && !m_settingsBusy && !LanguageChoice().IsDropDownOpen())
+                if (args.Key()==VirtualKey::Escape && !m_settingsBusy && !LanguageChoice().IsDropDownOpen() &&
+                    !ThemeChoice().IsDropDownOpen())
                 {
                     args.Handled(true);
                     if (!args.KeyStatus().WasKeyDown) CloseSettings();
@@ -48,6 +68,16 @@ namespace winrt::HandsFreeAlbum::implementation
             else return;
             args.Handled(true);
         });
+
+        // XAML delivers mouse input over its content as pointer events. Handle the release
+        // once, as Windows does when it translates an unhandled WM_XBUTTONUP to WM_APPCOMMAND.
+        auto librarySideRelease=Input::PointerEventHandler([this](auto&&,Input::PointerRoutedEventArgs const& args) {
+            if (args.Pointer().PointerDeviceType()!=PointerDeviceType::Mouse) return;
+            auto kind=args.GetCurrentPoint(Shell()).Properties().PointerUpdateKind();
+            if (kind!=PointerUpdateKind::XButton1Released && kind!=PointerUpdateKind::XButton2Released) return;
+            if (MoveLibraryHistory(kind==PointerUpdateKind::XButton2Released)) args.Handled(true);
+        });
+        Shell().AddHandler(UIElement::PointerReleasedEvent(),box_value(librarySideRelease),true);
 
         auto libraryWheel=Input::PointerEventHandler([this](auto&&,Input::PointerRoutedEventArgs const& args) {
             if (!m_inLibrary || m_inSettings || m_closed || m_changingRoots || m_savingSort || SortBox().IsDropDownOpen() || LocationFlyout().IsOpen()) return;
@@ -184,9 +214,11 @@ namespace winrt::HandsFreeAlbum::implementation
         return true;
     }
 
-    void MainWindow::ResetPhotoNavigation()
+    void MainWindow::ResetPhotoNavigation(bool keepPreload)
     {
         ++m_listRevision;
+        m_listLoading=false;
+        if (!keepPreload) ClearPreload();
         m_manualList={};
         m_manualDisplayed=0;
         m_pendingDirections.clear();
@@ -218,21 +250,26 @@ namespace winrt::HandsFreeAlbum::implementation
         UpdatePlayControls();
         if (openingAlbum || !origin.rootId.empty())
         {
-            if (!openingAlbum) RestorePhotoPage(std::move(origin));
+            if (!openingAlbum)
+            {
+                auto previous=CurrentLocation();
+                RestoreLocation(std::move(origin));
+                m_history.visit(std::move(previous),CurrentLocation());
+            }
             ShowLibrary(true);
             ViewerButton().Focus(FocusState::Programmatic);
         }
         else OpenButton().Focus(FocusState::Programmatic);
     }
 
-    fire_and_forget MainWindow::MovePhoto(int direction)
+    fire_and_forget MainWindow::PrepareNextPhoto()
     {
+        if (m_closed || m_path.empty() || m_inLibrary || m_loading || m_listLoading ||
+            m_savingSort || m_player.active() || m_preparing) co_return;
         auto life=get_strong();
         if (m_manualList.paths.empty())
         {
-            if (m_loading) co_return;
-            m_pendingDirections.push_back(direction);
-            if (m_savingSort || m_pendingDirections.size()>1) co_return;
+            m_listLoading=true;
             auto revision=m_listRevision;
             auto catalog=m_catalogReady ? m_catalog : nullptr;
             auto path=m_path;
@@ -246,22 +283,43 @@ namespace winrt::HandsFreeAlbum::implementation
             catch (...) { error=to_message(); }
             co_await ui;
             if (m_closed || revision!=m_listRevision) co_return;
+            m_listLoading=false;
             auto directions=std::exchange(m_pendingDirections,{});
-            if (!error.empty()) { ShowError(L"無法讀取相冊圖片",error); co_return; }
+            if (!error.empty())
+            {
+                if (!directions.empty()) ShowError(L"無法讀取相冊圖片",error);
+                co_return;
+            }
             m_manualDisplayed=list.current;
             for (auto step:directions) list.move(step);
             m_manualList=std::move(list);
-        }
-        else
-        {
-            auto& target=m_manualList.current;
-            if (!m_loading)
+            if (m_manualList.current!=m_manualDisplayed)
             {
-                // Continue past a failed read, or reverse from the photo still on screen.
-                target=direction<0 ? std::min(target,m_manualDisplayed) : std::max(target,m_manualDisplayed);
+                LoadPhoto(m_manualList.paths[m_manualList.current],0);
+                co_return;
             }
-            if (!m_manualList.move(direction) && target!=m_manualDisplayed) co_return;
         }
+        if (m_manualDisplayed+1<m_manualList.paths.size())
+            Preload(m_manualList.paths[m_manualDisplayed+1],0);
+        else ClearPreload();
+    }
+
+    void MainWindow::MovePhoto(int direction)
+    {
+        if (m_manualList.paths.empty())
+        {
+            if (m_loading) return;
+            m_pendingDirections.push_back(direction);
+            PrepareNextPhoto();
+            return;
+        }
+        auto& target=m_manualList.current;
+        if (!m_loading)
+        {
+            // Continue past a failed read, or reverse from the photo still on screen.
+            target=direction<0 ? std::min(target,m_manualDisplayed) : std::max(target,m_manualDisplayed);
+        }
+        if (!m_manualList.move(direction) && target!=m_manualDisplayed) return;
 
         if (m_manualList.current!=m_manualDisplayed) LoadPhoto(m_manualList.paths[m_manualList.current],0);
         else
@@ -273,6 +331,7 @@ namespace winrt::HandsFreeAlbum::implementation
                 m_openStop.request_stop();
                 m_loading=false;
                 LayoutPhoto(false);
+                PrepareNextPhoto();
             }
         }
     }

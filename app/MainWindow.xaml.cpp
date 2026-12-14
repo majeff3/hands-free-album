@@ -104,10 +104,13 @@ namespace winrt::HandsFreeAlbum::implementation
         m_loading = true;
         UpdatePlayControls();
         auto target = TargetPixels(1);
-        bool cached=playbackToken && m_preloadedSource && path==m_preloadedPath;
+        bool cached=m_preloadedSource && path==m_preloadedPath &&
+                    target.width==m_preloadedTarget.width && target.height==m_preloadedTarget.height;
         auto cachedTime=m_preloadedTime;
+        auto cachedBytes=m_preloadedBytes;
         album::DecodedPhoto decoded=cached ? m_preloaded : album::DecodedPhoto{};
         SoftwareBitmapSource source=cached ? m_preloadedSource : nullptr;
+        ClearPreload();
 #ifdef ALBUM_DESKTOP_TESTS
         bool delay=path==m_delayedPhoto;
         if (delay) m_delayedPhoto.clear();
@@ -116,7 +119,8 @@ namespace winrt::HandsFreeAlbum::implementation
         co_await resume_background();
         try
         {
-            if (cached) cached=std::filesystem::last_write_time(path)==cachedTime;
+            if (cached) cached=std::filesystem::last_write_time(path)==cachedTime &&
+                               std::filesystem::file_size(path)==cachedBytes;
             if (!cached) decoded=album::decodePhoto(path,target,stop);
         }
         catch (hresult_error const& e) { error = album::describeImageError(e); }
@@ -174,7 +178,11 @@ namespace winrt::HandsFreeAlbum::implementation
                         }
                     });
                 }
-                else Scroller().Focus(FocusState::Programmatic);
+                else
+                {
+                    Scroller().Focus(FocusState::Programmatic);
+                    PrepareNextPhoto();
+                }
                 co_return;
             }
         }
@@ -206,6 +214,8 @@ namespace winrt::HandsFreeAlbum::implementation
         EndPhotoGesture();
         const auto viewport = ViewportSize();
         if (m_path.empty() || viewport.width <= 0 || viewport.height <= 0 || m_closed) return;
+        m_detailStop.request_stop();
+        ++m_qualityTicket;
         auto scroll = Scroller();
         const auto previousWidth = PhotoImage().Width(), previousHeight = PhotoImage().Height();
         const auto cx = center || !(previousWidth > scroll.ViewportWidth()) ? .5 :
@@ -232,12 +242,21 @@ namespace winrt::HandsFreeAlbum::implementation
     {
         auto lifetime = get_strong();
         if (m_path.empty() || m_loading || m_closed || m_inLibrary) co_return;
+        // Reuse the resize debounce. The successor always opens at fit size,
+        // so zooming the displayed image must not restart its preload or timer.
+        auto fit=TargetPixels(1);
+        if (!m_preparing && m_preloadedTarget.width>0 &&
+            (fit.width!=m_preloadedTarget.width || fit.height!=m_preloadedTarget.height))
+        {
+            if (!m_player.active()) PrepareNextPhoto();
+            else if (m_player.deadline()) Preload(m_player.successor(),m_player.token());
+        }
         auto target = TargetPixels(m_view.percent() / 100.0);
         auto original = m_view.original();
         if (PhotoImage().Source().try_as<BitmapImage>()) co_return;
         auto scale = album::decodeScale(original,target,album::imageFormat(m_path)==album::ImageFormat::Svg);
-        if (m_decoded.width >= std::lround(original.width * scale) &&
-            m_decoded.height >= std::lround(original.height * scale)) co_return;
+        if (m_decoded.width == std::max(1L,std::lround(original.width * scale)) &&
+            m_decoded.height == std::max(1L,std::lround(original.height * scale))) co_return;
         auto ticket = ++m_qualityTicket;
         auto path = m_path;
         m_detailStop.request_stop();
@@ -247,7 +266,7 @@ namespace winrt::HandsFreeAlbum::implementation
         album::DecodedPhoto decoded;
         co_await resume_background();
         try { decoded = album::decodePhoto(path, target, stop); }
-        catch (...) { /* Keep the current pixels when a higher-resolution read fails. */ }
+        catch (...) { /* Keep the current pixels if resampling fails. */ }
         co_await ui;
         if (!decoded.bitmap || m_closed || ticket != m_qualityTicket) co_return;
         try

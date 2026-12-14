@@ -181,6 +181,19 @@ int wmain(int argc, wchar_t** argv)
         auto bmp = decodePhoto(view / L"Grid.bmp", {800,600});
         require(wide.bitmap.PixelWidth()==800 && wide.bitmap.PixelHeight()==450 && bmp.original.width==800, "JPEG/BMP sizes");
         std::cout << "PASS T1-01 four image extensions through the production decoder\n";
+        for (auto name : {L"FineLines.png",L"FineLines.jpg"})
+        {
+            auto lines=decodePhoto(view/name,{800,600});
+            require(lines.bitmap.PixelWidth()==800 && lines.bitmap.PixelHeight()==600,"fit size for fine lines");
+            Buffer samples(800*600*4);
+            lines.bitmap.CopyToBuffer(samples);
+            int maxError=0;
+            for (int x=10;x<790;++x)
+                maxError=std::max(maxError,std::abs(int(samples.data()[(300*800+x)*4])-204));
+            std::cout<<"  "<<winrt::to_string(name)<<" maximum fit error: "<<maxError<<"\n";
+            require(maxError<=8,"fine lines aliased at fit size");
+        }
+        std::cout<<"PASS fit-size antialiasing on five-pixel line patterns\n";
 
         ViewerState state;
         require(state.commit(state.begin(), wide.original), "initial open");

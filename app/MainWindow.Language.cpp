@@ -19,6 +19,10 @@ namespace winrt::HandsFreeAlbum::implementation
             {L"瀏覽…", L"浏览…", L"Browse…"},
             {L"移除", L"移除", L"Remove"},
             {L"介面語言", L"界面语言", L"Interface language"},
+            {L"主題外觀", L"主题外观", L"Theme"},
+            {L"黑", L"黑", L"Black"},
+            {L"白", L"白", L"White"},
+            {L"黃（護眼）", L"黄（护眼）", L"Yellow (eye comfort)"},
             {L"預設播放時間", L"默认播放时间", L"Default playback duration"},
             {L"封面大小", L"封面大小", L"Cover size"},
             {L"每頁封面數量", L"每页封面数量", L"Covers per page"},
@@ -159,6 +163,13 @@ namespace winrt::HandsFreeAlbum::implementation
         describe(PlusButton(),L"放大");
         ToolTipService::SetToolTip(StopButton(),box_value(Local(L"退出自動播放")+L" (Esc)"));
         LanguageChoice().Header(box_value(Local(L"介面語言")));
+        ThemeChoice().Header(box_value(Local(L"主題外觀")));
+        BlackThemeLabel().Text(Local(L"黑"));
+        WhiteThemeLabel().Text(Local(L"白"));
+        YellowThemeLabel().Text(Local(L"黃（護眼）"));
+        constexpr wchar_t const* themeNames[]{L"黑",L"白",L"黃（護眼）"};
+        for (uint32_t i=0;i<std::size(themeNames);++i)
+            Automation::AutomationProperties::SetName(ThemeChoice().Items().GetAt(i).as<ComboBoxItem>(),Local(themeNames[i]));
         Automation::AutomationProperties::SetName(SortBox(),Local(L"排序方式"));
         Automation::AutomationProperties::SetName(DurationSlider(),Local(L"每張圖片的顯示秒數"));
         Automation::AutomationProperties::SetName(DefaultTimeSlider(),Local(L"預設播放時間"));

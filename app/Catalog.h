@@ -28,6 +28,8 @@ namespace album
 
     enum class Sort { NameDesc, NameAsc, DateAsc, DateDesc };
     enum class Language { Traditional, Simplified, English };
+    enum class Theme { Black, White, Yellow };
+    inline constexpr wchar_t const* themeTags[]{L"black", L"white", L"yellow"};
     inline constexpr wchar_t const* languageTags[]{L"zh-Hant", L"zh-Hans", L"en"};
     struct RootPath { std::string id; fs::path path; };
     struct CoverLayout
@@ -51,6 +53,7 @@ namespace album
         Language language{Language::Traditional};
         std::optional<int> defaultDurationMs;
         CoverLayout covers;
+        Theme theme{Theme::White};
         int playbackDefaultMs() const { return defaultDurationMs.value_or(durationMs); }
     };
     struct Playlist
@@ -84,6 +87,7 @@ namespace album
         Id generation{}, rank{}, modified{};
         std::shared_ptr<AlbumFiles const> files;
         Kind kind{Kind::Group};
+        bool imageBookmark{}; // Restore a compact album by rank without retaining its file list.
     };
 
     struct Page
@@ -136,7 +140,8 @@ namespace album
         Settings initialize(int schemaVersion = currentSchema, std::function<void()> const& beforeUpgradeCommit = {}) const;
         Settings settings(std::stop_token stop = {}) const;
         Settings applySettings(Settings const& original, std::vector<RootPath> const& paths,
-                               Language language, int defaultDurationMs, std::optional<CoverLayout> covers = {}) const;
+                               Language language, int defaultDurationMs, std::optional<CoverLayout> covers = {},
+                               std::optional<Theme> theme = {}) const;
         Root add(fs::path const& path) const;
         void remove(std::string const& id) const;
         void setSort(Sort sort) const;

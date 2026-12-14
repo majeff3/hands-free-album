@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([Parameter(Mandatory)][string] $Executable,[switch] $Mouse,[switch] $Pan,[switch] $Edges,[string] $Formats)
+param([Parameter(Mandatory)][string] $Executable,[switch] $Mouse,[switch] $Pan,[switch] $Edges,[switch] $SideButtons,[switch] $HistoryOnly,[switch] $ThemeOnly,[string] $Formats)
 
 $ErrorActionPreference='Stop'
 $exe=(Resolve-Path -LiteralPath $Executable).Path
@@ -55,6 +55,8 @@ public static class AlbumSettingsPicker {
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window,uint flags);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    public static bool InForeground(IntPtr window) { return GetForegroundWindow()==window; }
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] static extern uint SendInput(uint count,Input[] inputs,int size);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
@@ -69,16 +71,34 @@ public static class AlbumSettingsPicker {
         return GetCursorPos(out after) && before.X==after.X && before.Y==after.Y &&
                GetAsyncKeyState(1)>=0 && OnWindow(window,x,y);
     }
+    public static string PointerStatus(IntPtr window,int x,int y) {
+        Point p;
+        return String.Format("target ({0},{1}), over test window {2}, cursor available {3}, foreground {4}",x,y,OnWindow(window,x,y),GetCursorPos(out p),InForeground(window));
+    }
     public static void ClickAt(IntPtr window,int x,int y) {
+        ClickAt(window,x,y,0);
+    }
+    public static void ClickAt(IntPtr window,int x,int y,uint side) {
+        if (side>2 || GetAsyncKeyState(5)<0 || GetAsyncKeyState(6)<0)
+            throw new InvalidOperationException("Expected released mouse side buttons.");
         if (!OnWindow(window,x,y)) throw new InvalidOperationException("Click target is outside the test window.");
-        Point old; if (GetAsyncKeyState(1)<0 || !GetCursorPos(out old) || !MoveMouse(x,y)) throw new InvalidOperationException("Could not position the test pointer.");
+        Point old; if (GetAsyncKeyState(1)<0 || !GetCursorPos(out old) || !(side==0 ? MoveMouse(x,y) : SetCursorPos(x,y))) throw new InvalidOperationException("Could not position the test pointer.");
         try {
             System.Threading.Thread.Sleep(80);
             Point current;
             if (!GetCursorPos(out current) || current.X!=x || current.Y!=y || GetAncestor(WindowFromPoint(current),2)!=window)
                 throw new InvalidOperationException("Test pointer moved away from the target.");
-            var inputs=new [] { new Input { Mouse=new MouseInput { Flags=2 } }, new Input { Mouse=new MouseInput { Flags=4 } } };
-            if (SendInput(2,inputs,Marshal.SizeOf(typeof(Input)))!=2) throw new InvalidOperationException("Mouse input failed.");
+            if (side!=0 && !InForeground(window)) throw new InvalidOperationException("Test window lost focus before side button.");
+            var inputs=new [] { new Input { Mouse=new MouseInput { Flags=side==0 ? 2u : 0x80u, Data=side } },
+                                new Input { Mouse=new MouseInput { Flags=side==0 ? 4u : 0x100u, Data=side } } };
+            if (side==0) {
+                if (SendInput(2,inputs,Marshal.SizeOf(typeof(Input)))!=2) throw new InvalidOperationException("Mouse input failed.");
+            } else {
+                var size=Marshal.SizeOf(typeof(Input));
+                if (SendInput(1,new[]{inputs[0]},size)!=1) throw new InvalidOperationException("Side-button press failed.");
+                try { System.Threading.Thread.Sleep(70); }
+                finally { if (SendInput(1,new[]{inputs[1]},size)!=1) throw new InvalidOperationException("Side-button release failed."); }
+            }
             System.Threading.Thread.Sleep(100);
         } finally {
             Point current;
@@ -136,6 +156,12 @@ public static class AlbumSettingsPicker {
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr child);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
+    public static void NavigateHistory(IntPtr window, bool forward) {
+        IntPtr result;
+        int command=forward ? 2 : 1;
+        if (SendMessageTimeout(window,0x319u,window,new IntPtr((0x8000 | command)<<16),2,3000,out result)==IntPtr.Zero)
+            throw new InvalidOperationException("Could not deliver navigation to the test window.");
+    }
     static IntPtr Focused(IntPtr window) {
         var info=new GuiThreadInfo { Size=Marshal.SizeOf(typeof(GuiThreadInfo)) };
         if (!GetGUIThreadInfo(GetWindowThreadProcessId(window,IntPtr.Zero),ref info) ||
@@ -233,17 +259,23 @@ function Choose-Folder([switch]$Confirm) {
     [void](Wait-For 'folder picker closed' { [AlbumSettingsPicker]::GetLastActivePopup($app.MainWindowHandle) -ne $dialog })
 }
 function Range($id) { Control-Pattern $id ([Windows.Automation.RangeValuePattern]::Pattern) }
-function Change-Language($name) {
-    $combo=Control 'Language'
+function Select-Preference($id,$name) {
+    $combo=Control $id
     $expand=$combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
     $expand.Expand()
-    $item=Wait-For "language $name" {
+    $item=Wait-For "$id $name" {
         Elements ([Windows.Automation.AutomationElement]::NameProperty) $name | Where-Object {
             $_.Current.ControlType -eq [Windows.Automation.ControlType]::ListItem
         } | Select-Object -First 1
     }
     $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     if ($expand.Current.ExpandCollapseState -eq 'Expanded') { $expand.Collapse() }
+}
+function Change-Language($name) { Select-Preference 'Language' $name }
+function Assert-Theme($name) {
+    $selection=Control-Pattern 'Theme' ([Windows.Automation.SelectionPattern]::Pattern)
+    $selected=$selection.Current.GetSelection()[0].Current.Name
+    if ($selected -ne $name) { throw "Expected theme $name, got $selected" }
 }
 function Page-Action($scopeId,$name,$index=0,[switch]$AsPattern) {
     $scope=if ($scopeId) { Control $scopeId } else { $window }
@@ -301,6 +333,43 @@ function Wheel-Over($tile,[int]$delta,[switch]$Horizontal) {
     $rect=$item.Current.BoundingRectangle
     [AlbumSettingsPicker]::Wheel($app.MainWindowHandle,[int]($rect.Left+$rect.Width/2),[int]($rect.Top+$rect.Height/2),$delta,$Horizontal.IsPresent)
 }
+function Press-SideButton($item,[int]$button) {
+    $r=$item.Current.BoundingRectangle
+    $x=[int]($r.Left+$r.Width/2); $y=[int]($r.Top+$r.Height/2)
+    [void](Wait-For ("test window ready for side button, "+[AlbumSettingsPicker]::PointerStatus($app.MainWindowHandle,$x,$y)) { [AlbumSettingsPicker]::ReadyForMouse($app.MainWindowHandle,$x,$y) })
+    [AlbumSettingsPicker]::ClickAt($app.MainWindowHandle,$x,$y,$button)
+}
+function Test-SideButtons {
+    $capacity=(Measure-GridPage).Count
+    $next='P{0:D2}.png' -f (52-$capacity)
+    Wheel-Over 'Page.png' -120
+    Press-SideButton (Page-Action 'AlbumItems' $next) 1
+    Press-SideButton (Page-Action 'AlbumItems' 'Leaf') 2
+    [void](Page-Action 'AlbumItems' $next)
+    Click-Crumb 'Branch'
+    Press-SideButton (Page-Action 'AlbumItems' 'Same') 1
+    [void](Page-Action 'AlbumItems' $next)
+    Click-AlbumItem $next
+    Wait-Photo $next
+    Press-SideButton (Control 'Photo') 1
+    Wait-Photo $next
+    Click 'Playback'
+    Click 'StartPlayback'
+    Press-SideButton (Control 'Photo') 2
+    Wait-Photo $next
+    Click 'StopPlayback'
+    [AlbumSettingsPicker]::Escape($app.MainWindowHandle)
+    [void](Page-Action 'AlbumItems' $next)
+    Click 'Settings'
+    Press-SideButton (Control 'CancelSettings') 1
+    Click 'CancelSettings'
+    [void](Page-Action 'AlbumItems' $next)
+    Click-Crumb 'Alpha'
+    Press-SideButton (Page-Action 'AlbumItems' 'Branch') 2
+    foreach ($name in 'Branch','Same','Same','Leaf') { Click-AlbumItem $name }
+    [void](Page-Action 'AlbumItems' 'Page.png')
+    Write-Output 'PASS mouse XBUTTON1 and XBUTTON2 on the packaged library, image page, breadcrumb branch, viewer, playback and settings'
+}
 function Test-CollapsedBreadcrumb {
     $bar=Control 'Breadcrumb'
     $rect=$window.Current.BoundingRectangle
@@ -356,6 +425,20 @@ function Test-LibraryNavigation {
     Click-AlbumItem 'Same'
     Click-AlbumItem 'Leaf'
     [void](Page-Action 'AlbumItems' 'P51.png')
+    if ($SideButtons) {
+        # Keep only this temporary test window above other windows during pointer injection.
+        $hwnd=$app.MainWindowHandle
+        if (![AlbumSettingsPicker]::SetWindowPos($hwnd,[IntPtr](-1),0,0,0,0,0x43)) { throw 'Could not show the test window' }
+        try {
+            if (![AlbumSettingsPicker]::InForeground($hwnd)) {
+                $status=(Control 'LibraryStatus').Current.BoundingRectangle
+                [AlbumSettingsPicker]::ClickAt($hwnd,[int]($status.Left+$status.Width/2),[int]($status.Top+$status.Height/2))
+                [void](Wait-For 'active test window' { [AlbumSettingsPicker]::InForeground($hwnd) })
+            }
+            Test-SideButtons
+        }
+        finally { [void][AlbumSettingsPicker]::SetWindowPos($hwnd,[IntPtr](-2),0,0,0,0,0x13) }
+    }
     Test-AdaptivePhotos
     Click-Crumb 'Same'
     Wheel-Over 'Same' -120
@@ -717,11 +800,118 @@ function Close-Album {
     }
 }
 
+function Test-HistoryRestoration {
+    Start-Album
+    Click 'Settings'
+    Click 'AddPath'
+    Set-PathField 0 (Join-Path $qa 'Alpha')
+    Change-Language 'English'
+    Click 'SaveSettings'
+    foreach ($name in 'Alpha','Branch','Same','Same','Leaf') { Click-AlbumItem $name }
+    [void](Page-Action 'AlbumItems' 'Page.png')
+    $ordered=@('Page.png')+@(51..1 | ForEach-Object { 'P{0:D2}.png' -f $_ })
+    Set-WindowSize 1030 790
+    $wide=Measure-GridPage
+    Set-WindowSize 670 510
+    $small=(Measure-GridPage).Count
+    $anchor=$ordered.Count-1-(($ordered.Count-1)%$small)
+    $wideStart=$anchor-($anchor%$wide.Count)
+    if (($wideStart-($wideStart%$small)) -eq $anchor) { throw 'Test window capacities do not exercise anchor drift' }
+    for ($i=$small;$i -le $anchor;$i+=$small) {
+        Click 'NextPage'
+        [void](Page-Action 'AlbumItems' $ordered[$i])
+    }
+    [AlbumSettingsPicker]::NavigateHistory($app.MainWindowHandle,$false)
+    [void](Page-Action 'AlbumItems' 'Leaf')
+    Set-WindowSize 1030 790
+    [void](Wait-For 'wide parent grid' {
+        $bounds=(Control 'AlbumItems').Current.BoundingRectangle
+        [math]::Abs($bounds.Width-$wide.Width) -lt 3 -and [math]::Abs($bounds.Height-$wide.Height) -lt 3
+    })
+    [AlbumSettingsPicker]::NavigateHistory($app.MainWindowHandle,$true)
+    [void](Page-Action 'AlbumItems' $ordered[$wideStart])
+    [void](Page-Action 'AlbumItems' $ordered[$anchor])
+    Set-WindowSize 670 510
+    Test-PageOrder $small ($ordered[$anchor..($ordered.Count-1)])
+    Write-Output "PASS resize $small/$($wide.Count)/$small restored $($ordered[$anchor]) through $($ordered[-1]) on the last page"
+
+    Set-WindowSize 1030 790
+    Click-AlbumItem $ordered[$anchor]
+    Wait-Photo $ordered[$anchor]
+    Click 'Library'
+    [void](Page-Action 'AlbumItems' $ordered[$anchor])
+    Click-Crumb 'Alpha'
+    Click-AlbumItem 'Album1'
+    [void](Page-Action 'AlbumItems' 'Page.png')
+    Click 'Viewer'
+    Wait-Photo $ordered[$anchor]
+    [AlbumSettingsPicker]::Escape($app.MainWindowHandle)
+    [void](Page-Action 'AlbumItems' $ordered[$anchor])
+    [AlbumSettingsPicker]::NavigateHistory($app.MainWindowHandle,$false)
+    [void](Page-Action 'Breadcrumb' 'Album1')
+    [void](Page-Action 'AlbumItems' 'Page.png')
+    [AlbumSettingsPicker]::NavigateHistory($app.MainWindowHandle,$true)
+    [void](Page-Action 'AlbumItems' $ordered[$anchor])
+    Write-Output "PASS Esc returned to Leaf, Back restored Album1 and Forward restored $($ordered[$anchor])"
+
+    Close-Album
+    Start-Album
+    Click-AlbumItem 'Alpha'
+    Click-AlbumItem 'Album1'
+    [void](Page-Action 'AlbumItems' 'Page.png')
+    [AlbumSettingsPicker]::NavigateHistory($app.MainWindowHandle,$false)
+    [void](Page-Action 'AlbumItems' 'Album1')
+    Rename-Item -LiteralPath (Join-Path $qa 'Alpha\Album1') -NewName 'AlbumRenamed'
+    Click 'Refresh'
+    [void](Page-Action 'AlbumItems' 'AlbumRenamed')
+    [AlbumSettingsPicker]::NavigateHistory($app.MainWindowHandle,$true)
+    [void](Page-Action 'AlbumItems' 'AlbumRenamed')
+    [AlbumSettingsPicker]::NavigateHistory($app.MainWindowHandle,$false)
+    [void](Page-Action 'AlbumItems' 'Alpha')
+    [AlbumSettingsPicker]::NavigateHistory($app.MainWindowHandle,$true)
+    [void](Page-Action 'AlbumItems' 'AlbumRenamed')
+    Write-Output 'PASS Forward skipped the renamed folder, stayed in Alpha and preserved Back and Forward'
+}
+
 Write-Output "Fixture $qa"
+if ($ThemeOnly) {
+    try {
+        Start-Album
+        Click 'Settings'
+        Assert-Theme '白'
+        Select-Preference 'Theme' '黑'
+        Click 'CancelSettings'
+        Click 'Settings'
+        Assert-Theme '白'
+        foreach ($step in @(
+            @{ choice='黃（護眼）'; language='English'; tag='yellow'; restored='Yellow (eye comfort)' }
+            @{ choice='Black'; language='简体中文'; tag='black'; restored='黑' }
+            @{ choice='白'; language='繁體中文'; tag='white'; restored='白' }
+        )) {
+            Select-Preference 'Theme' $step.choice
+            Change-Language $step.language
+            Click 'SaveSettings'
+            [void](Wait-For 'saved theme' { (Read-Preferences).theme -eq $step.tag })
+            [void](Control 'Settings')
+            Close-Album
+            Start-Album
+            Click 'Settings'
+            Assert-Theme $step.restored
+            Write-Output "PASS $($step.tag) restored in $($step.language)"
+        }
+    } finally { Close-Album }
+    return
+}
+if ($HistoryOnly) {
+    try { Test-HistoryRestoration } finally { Close-Album }
+    return
+}
 try {
     Start-Album
     Click 'Settings'
     if ((Range 'DefaultDuration').Current.Value -ne 4.5) { throw 'Old duration was lost' }
+    Assert-Theme '白'
+    Select-Preference 'Theme' '黑'
     Click 'AddPath'
     Set-PathField 0 (Join-Path $qa 'Alpha')
     Change-Language 'English'
@@ -731,6 +921,8 @@ try {
     Write-Output 'PASS legacy 4.5 s and cancelling a settings draft'
 
     Click 'Settings'
+    Assert-Theme '白'
+    Select-Preference 'Theme' '黃（護眼）'
     Click 'AddPath'; Set-PathField 0 ('"'+(Join-Path $qa 'Alpha')+'"')
     Click 'AddPath'; Set-PathField 1 (Join-Path $qa 'Beta')
     Change-Language 'English'
@@ -738,10 +930,12 @@ try {
     Click 'SaveSettings'
     [void](Wait-For 'saved English and two folders' { $s=Read-Preferences; $s.roots.Count -eq 2 -and $s.language -eq 'en' -and $s.defaultDurationMs -eq 30000 })
     if ((Control 'Settings').Current.Name -ne 'Settings') { throw 'Settings button language' }
+    if ((Read-Preferences).theme -ne 'yellow') { throw 'Yellow theme was not saved' }
     [void](Control 'AlbumItems')
     Test-LibraryNavigation
     Test-AdaptiveLibrary
     Click 'Settings'
+    Assert-Theme 'Yellow (eye comfort)'
     Choose-Folder
     if ((Control 'RootPath').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne (Join-Path $qa 'Alpha')) { throw 'Cancelled folder picker changed the path' }
     Set-PathField 0 (Join-Path $qa 'Beta')
@@ -754,11 +948,13 @@ try {
     if (![IO.Path]::IsPathRooted($returned) -or ![IO.Directory]::Exists($returned)) { throw 'The confirmed folder was not returned to the draft' }
     Set-PathField 0 (Join-Path $qa 'Gamma')
     Click 'RemovePath' 1
+    Select-Preference 'Theme' 'Black'
     Change-Language '简体中文'
     (Range 'DefaultDuration').SetValue(0.5)
     Click 'SaveSettings'
     [void](Wait-For 'saved replacement' { $s=Read-Preferences; $s.roots.Count -eq 1 -and $s.roots[0].name -eq 'Gamma' -and $s.language -eq 'zh-Hans' })
     if ((Control 'Settings').Current.Name -ne '设置') { throw 'Simplified settings button' }
+    if ((Read-Preferences).theme -ne 'black') { throw 'Black theme was not saved' }
     Write-Output 'PASS add, replace, remove, picker selection, cancellation and duplicate validation'
 
     Close-Album
@@ -796,9 +992,13 @@ try {
     Click 'StopPlayback'
     Click 'Settings'
     if ((Range 'DefaultDuration').Current.Value -ne 0.5) { throw 'Temporary playback override changed default' }
+    Assert-Theme '黑'
+    Select-Preference 'Theme' '白'
     Change-Language '繁體中文'
     Click 'SaveSettings'
     if ((Control 'Settings').Current.Name -ne '設置') { throw 'Traditional settings button' }
+    if ((Read-Preferences).theme -ne 'white') { throw 'White theme was not saved' }
+    Write-Output 'PASS theme default, cancel, localization and persistence across restart'
     if (!(Test-Path -LiteralPath (Join-Path $qa 'Beta\Book001\Page.png'))) { throw 'Removed folder lost an original' }
     Write-Output 'PASS three languages, persisted paths, reopened image and independent playback duration'
 } catch {

@@ -67,7 +67,7 @@ namespace winrt::HandsFreeAlbum::implementation
         m_savingSort=false;
         UpdatePlayControls();
         SortBox().IsEnabled(true);
-        for (auto direction:std::exchange(m_pendingDirections,{})) MovePhoto(direction);
+        PrepareNextPhoto();
     }
 
     void MainWindow::UpdatePlayControls()
@@ -89,7 +89,7 @@ namespace winrt::HandsFreeAlbum::implementation
         auto root=m_photoOrigin.rootId;
         auto mode=m_settings.sort;
         auto token=m_player.token();
-        ResetPhotoNavigation();
+        ResetPhotoNavigation(true);
         m_durationSave.request_stop();
         m_durationSave=std::stop_source{};
         auto preference=m_durationSave.get_token();
@@ -149,9 +149,14 @@ namespace winrt::HandsFreeAlbum::implementation
         CancelPlaybackWait();
         ResetPhotoNavigation();
         m_player.stop(); m_preparing=false;
-        m_preloadStop.request_stop(); m_preloadedSource=nullptr; m_preloaded={}; m_preloadedPath.clear();
         m_view.begin(); m_openStop.request_stop(); m_loading=false;
-        if (!m_closed) { UpdatePlayControls(); LayoutPhoto(false); Scroller().Focus(FocusState::Programmatic); }
+        if (!m_closed)
+        {
+            UpdatePlayControls();
+            LayoutPhoto(false);
+            Scroller().Focus(FocusState::Programmatic);
+            PrepareNextPhoto();
+        }
     }
 
     void MainWindow::DisplayTarget()
@@ -201,30 +206,47 @@ namespace winrt::HandsFreeAlbum::implementation
         m_playTimer.Start();
     }
 
+    void MainWindow::ClearPreload()
+    {
+        m_preloadStop.request_stop();
+        m_preloadedTarget={};
+        m_preloadedPath.clear(); m_preloaded={}; m_preloadedSource=nullptr;
+    }
+
     fire_and_forget MainWindow::Preload(std::filesystem::path path,album::Playback::Token token)
     {
         auto life=get_strong();
-        m_preloadStop.request_stop();
-        if (!path.empty() && m_preloadedSource && path==m_preloadedPath) co_return;
-        m_preloadedPath.clear(); m_preloaded={}; m_preloadedSource=nullptr;
+        auto size=TargetPixels(1);
+        if (m_preloadedSource && path==m_preloadedPath &&
+            size.width==m_preloadedTarget.width && size.height==m_preloadedTarget.height) co_return;
+        ClearPreload();
         if (path.empty()) co_return;
+        // Track the target while decoding as well as after the image is ready.
+        m_preloadedTarget=size;
         m_preloadStop=std::stop_source{};
         auto stop=m_preloadStop.get_token();
-        auto size=TargetPixels(1);
         album::DecodedPhoto next;
         std::filesystem::file_time_type fileTime{};
+        std::uintmax_t bytes{};
         apartment_context ui;
         co_await resume_background();
-        try { fileTime=std::filesystem::last_write_time(path); next=album::decodePhoto(path,size,stop); } catch (...) {}
+        try
+        {
+            fileTime=std::filesystem::last_write_time(path);
+            bytes=std::filesystem::file_size(path);
+            next=album::decodePhoto(path,size,stop);
+        }
+        catch (...) { /* A foreground request can retry an unavailable successor. */ }
         co_await ui;
-        if (!next.bitmap || !m_player.accepts(token) || stop.stop_requested()) co_return;
+        if (!next.bitmap || stop.stop_requested() || (token && !m_player.accepts(token))) co_return;
         try
         {
             SoftwareBitmapSource source;
             co_await source.SetBitmapAsync(next.bitmap);
-            if (!m_player.accepts(token) || stop.stop_requested()) co_return;
+            if (stop.stop_requested() || (token && !m_player.accepts(token))) co_return;
             m_preloadedPath=std::move(path); m_preloaded=std::move(next); m_preloadedSource=source;
             m_preloadedTime=fileTime;
+            m_preloadedBytes=bytes;
         }
         catch (...) { /* The foreground request retries if preloading fails. */ }
     }

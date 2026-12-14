@@ -78,7 +78,11 @@ namespace album
             if (stop.stop_requested()) throw winrt::hresult_canceled();
             std::wstring name(f.cFileName);
             if (name == L"." || name == L".." || redirectsName(f.dwFileAttributes,f.dwReserved0)) continue;
-            entries.push_back({std::move(name),bool(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY),
+            bool directoryEntry=(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)!=0;
+            // StorageFile rejects hidden/system files, including AppleDouble sidecars
+            // with image extensions. Keep directory traversal and real I/O errors intact.
+            if (!directoryEntry && (f.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))) continue;
+            entries.push_back({std::move(name),directoryEntry,
                                fileTime(f.ftLastWriteTime),(Id(f.nFileSizeHigh)<<32) | f.nFileSizeLow});
         } while (FindNextFileW(search,&f));
         if (GetLastError() != ERROR_NO_MORE_FILES) winrt::throw_last_error();

@@ -8,8 +8,30 @@ namespace fs = std::filesystem;
 
 namespace winrt::HandsFreeAlbum::implementation
 {
+    void MainWindow::ApplyTheme(album::Theme theme)
+    {
+        bool dark=theme==album::Theme::Black;
+        Shell().RequestedTheme(dark ? ElementTheme::Dark : ElementTheme::Light);
+        using Windows::UI::Color;
+        Color background{255,255,255,255};
+        if (dark) background={255,23,23,23};
+        else if (theme==album::Theme::Yellow) background={255,247,234,194};
+        Shell().Background(Media::SolidColorBrush(background));
+        Viewport().Background(Media::SolidColorBrush(dark ? Color{255,0,0,0} : background));
+        auto bar=AppWindow().TitleBar();
+        auto text=dark ? Color{255,255,255,255} : Color{255,30,30,30};
+        bar.BackgroundColor(background);
+        bar.ForegroundColor(text);
+        bar.ButtonBackgroundColor(background);
+        bar.ButtonForegroundColor(text);
+    }
+
     void MainWindow::SetupSettings()
     {
+        ThemeChoice().SelectionChanged([this](auto&&,auto&&){
+            int selected=ThemeChoice().SelectedIndex();
+            if (m_inSettings && selected>=0) ApplyTheme(static_cast<album::Theme>(selected));
+        });
         SettingsButton().Click([this](auto&&,auto&&){ OpenSettings(); });
         SettingsCancel().Click([this](auto&&,auto&&){ CloseSettings(); });
         SettingsSave().Click([this](auto&&,auto&&){ SaveSettingsPage(); });
@@ -70,6 +92,8 @@ namespace winrt::HandsFreeAlbum::implementation
         for (auto const& root : m_settingsBaseline.roots) AddPathRow(root.id,root.path);
         AddPathButton().IsEnabled(!m_legacyIndex);
         LanguageChoice().SelectedIndex(static_cast<int>(m_settingsBaseline.language));
+        ThemeChoice().SelectedIndex(static_cast<int>(m_settingsBaseline.theme));
+        ApplyTheme(m_settingsBaseline.theme);
         CoverSizeSlider().Value(m_settingsBaseline.covers.width);
         CoversPerPageBox().Value(m_settingsBaseline.covers.perPage);
         AutoCoverPage().IsChecked(m_settingsBaseline.covers.automatic);
@@ -84,6 +108,7 @@ namespace winrt::HandsFreeAlbum::implementation
     {
         if (m_settingsBusy || !m_inSettings) return;
         m_inSettings=false;
+        ApplyTheme(m_settings.theme);
         SettingsPanel().Visibility(Visibility::Collapsed);
         PathRows().Children().Clear();
         Workspace().Visibility(Visibility::Visible);
@@ -170,12 +195,13 @@ namespace winrt::HandsFreeAlbum::implementation
             paths.push_back({to_string(unbox_value<hstring>(row.Tag())),field.Text().c_str()});
         }
         auto language=static_cast<album::Language>(LanguageChoice().SelectedIndex());
+        auto theme=static_cast<album::Theme>(ThemeChoice().SelectedIndex());
         int duration=static_cast<int>(std::lround(DefaultTimeSlider().Value()*2))*500;
         album::Settings saved;
         hstring error;
         apartment_context ui;
         co_await resume_background();
-        try { saved=m_catalog->applySettings(m_settingsBaseline,paths,language,duration,covers); }
+        try { saved=m_catalog->applySettings(m_settingsBaseline,paths,language,duration,covers,theme); }
         catch (...) { error=to_message(); }
         co_await ui;
         if (m_closed) co_return;
@@ -214,6 +240,7 @@ namespace winrt::HandsFreeAlbum::implementation
         }
         else if (countChanged && !m_page.album) m_pages.assign(1,std::nullopt);
         m_settings=std::move(saved);
+        if (rootsChanged) m_history.rootsChanged(m_settings.roots);
         if (m_legacyIndex) m_settings.sort=album::Sort::NameDesc;
         SortBox().SelectedIndex(static_cast<int>(m_settings.sort));
         ApplyLanguage();
@@ -224,6 +251,7 @@ namespace winrt::HandsFreeAlbum::implementation
             else if (widthChanged && !m_page.album) { SizeTiles(); QueueGridResize(); }
         }
         else if (rootsChanged && !m_settings.roots.empty() && m_path.empty() && !m_loading) ShowLibrary(true);
+        else if (rootsChanged || sortChanged) PrepareNextPhoto();
         for (auto const& root : toScan) Scan(root);
     }
 }

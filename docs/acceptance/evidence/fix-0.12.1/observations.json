@@ -1,0 +1,71 @@
+{
+  "package": {
+    "file": "HandsFreeAlbum-0.12.1.0-x64.exe",
+    "bytes": 32037004,
+    "sha256": "56171521B7E8D3A8048FED37D0ECE973040EC6FC71A775EA0365095569049E8C"
+  },
+  "passedChecks": {
+    "native": 36,
+    "historyIsolated": 3,
+    "packageForeground": 13,
+    "desktopNavigation": 15
+  },
+  "navigationCases": [
+    {
+      "case": "resize-after-history",
+      "passed": true,
+      "observation": {
+        "original": "P04.png",
+        "after": [
+          "P04.png",
+          "P03.png",
+          "P02.png",
+          "P01.png"
+        ],
+        "wideFirst": "P22.png",
+        "nextEnabled": false,
+        "capacities": [
+          8,
+          30,
+          8
+        ]
+      }
+    },
+    {
+      "case": "back-after-photo-origin",
+      "passed": true,
+      "observation": {
+        "actual": [
+          "Library",
+          "Alpha",
+          "Album1"
+        ],
+        "lastLibrary": [
+          "Library",
+          "Alpha",
+          "Album1"
+        ],
+        "tiles": [
+          "Page.png"
+        ]
+      }
+    },
+    {
+      "case": "forward-after-subfolder-rename",
+      "passed": true,
+      "observation": {
+        "trail": [
+          "Library",
+          "Alpha"
+        ],
+        "empty": [],
+        "tiles": [
+          "Branch",
+          "AlbumRenamed",
+          "Album2"
+        ],
+        "renamed": true
+      }
+    }
+  ]
+}

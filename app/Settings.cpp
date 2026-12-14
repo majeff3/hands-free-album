@@ -60,6 +60,9 @@ namespace album
         auto defaultDuration=object.GetNamedNumber(L"defaultDurationMs",0);
         if (validDuration(defaultDuration)) result.defaultDurationMs=static_cast<int>(defaultDuration);
         auto language=object.GetNamedString(L"language",L"zh-Hant");
+        auto theme=object.GetNamedString(L"theme",L"white");
+        for (size_t i=0;i<std::size(themeTags);++i)
+            if (theme==themeTags[i]) result.theme=static_cast<Theme>(i);
         auto width=object.GetNamedNumber(L"coverWidth",CoverLayout::defaultWidth);
         auto count=object.GetNamedNumber(L"coversPerPage",CoverLayout::defaultPerPage);
         if (CoverLayout::validWidth(width)) result.covers.width=static_cast<int>(width);
@@ -95,6 +98,7 @@ namespace album
         object.Insert(L"sort",JsonValue::CreateNumberValue(static_cast<int>(settings.sort)));
         object.Insert(L"durationMs",JsonValue::CreateNumberValue(settings.durationMs));
         object.Insert(L"language",JsonValue::CreateStringValue(languageTags[static_cast<int>(settings.language)]));
+        object.Insert(L"theme",JsonValue::CreateStringValue(themeTags[static_cast<int>(settings.theme)]));
         object.Insert(L"coverWidth",JsonValue::CreateNumberValue(settings.covers.width));
         object.Insert(L"coversPerPage",JsonValue::CreateNumberValue(settings.covers.perPage));
         object.Insert(L"autoCoverPage",JsonValue::CreateBooleanValue(settings.covers.automatic));
@@ -123,10 +127,13 @@ namespace album
     }
 
     Settings Catalog::applySettings(Settings const& original, std::vector<RootPath> const& paths,
-                                    Language language, int defaultDurationMs, std::optional<CoverLayout> covers) const
+                                    Language language, int defaultDurationMs, std::optional<CoverLayout> covers,
+                                    std::optional<Theme> theme) const
     {
         auto layout=covers.value_or(original.covers);
+        auto appearance=theme.value_or(original.theme);
         if (language<Language::Traditional || language>Language::English || !validDuration(defaultDurationMs) ||
+            appearance<Theme::Black || appearance>Theme::Yellow ||
             !CoverLayout::validWidth(layout.width) || !CoverLayout::validCount(layout.perPage))
             throw hresult_invalid_argument();
         std::vector<Root> roots;
@@ -172,6 +179,7 @@ namespace album
             };
             merge(current.roots,original.roots,roots);
             merge(current.language,original.language,language);
+            merge(current.theme,original.theme,appearance);
             merge(current.defaultDurationMs,original.defaultDurationMs,std::optional{defaultDurationMs});
             merge(current.covers.width,original.covers.width,layout.width);
             merge(current.covers.perPage,original.covers.perPage,layout.perPage);

@@ -1,0 +1,83 @@
+{
+  "package": {
+    "file": "HandsFreeAlbum-0.12.0.0-x64.exe",
+    "bytes": 32027920,
+    "sha256": "6FE66E3C4EC57C8D09E94241D1A2260E0ED4A2E31D7EA3F8ED7EBE0E061688C5"
+  },
+  "passedChecks": {
+    "native": 36,
+    "packageForeground": 13,
+    "packageIsolated": 12,
+    "desktopNavigation": 15
+  },
+  "matchingNavigationRuns": [
+    "foreground desktop",
+    "isolated desktop"
+  ],
+  "navigationCases": [
+    {
+      "case": "resize-after-history",
+      "passed": false,
+      "observation": {
+        "wideFirst": "P22.png",
+        "original": "P04.png",
+        "after": [
+          "P28.png",
+          "P27.png",
+          "P26.png",
+          "P25.png",
+          "P24.png",
+          "P23.png",
+          "P22.png",
+          "P21.png"
+        ],
+        "nextEnabled": true,
+        "capacities": [
+          8,
+          30,
+          8
+        ]
+      }
+    },
+    {
+      "case": "back-after-photo-origin",
+      "passed": false,
+      "observation": {
+        "lastLibrary": [
+          "Library",
+          "Alpha",
+          "Album1"
+        ],
+        "actual": [
+          "Library",
+          "Alpha"
+        ],
+        "tiles": [
+          "Branch",
+          "Album2",
+          "Album1"
+        ]
+      }
+    },
+    {
+      "case": "forward-after-subfolder-rename",
+      "passed": false,
+      "observation": {
+        "empty": [
+          "No images yet"
+        ],
+        "renamed": true,
+        "trail": [
+          "Library",
+          "Alpha",
+          "Album1"
+        ],
+        "tiles": []
+      }
+    }
+  ],
+  "firstDateAscendingRun": {
+    "round": 17,
+    "error": "ERROR missing images or repeated album listing"
+  }
+}

@@ -134,8 +134,8 @@ namespace winrt::HandsFreeAlbum::implementation
             m_settings.covers.automatic=false;
             m_settings.covers.perPage=12;
             auto start=Clock::now(); Navigate(root);
-            co_await until([this]{
-                if (!Tiles().IsEnabled() || Tiles().Items().Size()!=12) return false;
+            auto coversReady=[this]{
+                if (!Tiles().IsEnabled() || !Tiles().Items().Size() || m_thumbnailJobs) return false;
                 for(auto const& item:Tiles().Items())
                 {
                     auto grid=item.as<StackPanel>().Children().GetAt(0).as<Grid>();
@@ -143,7 +143,8 @@ namespace winrt::HandsFreeAlbum::implementation
                     if (!image || !image.Source()) return false;
                 }
                 return true;
-            });
+            };
+            co_await until([&]{return Tiles().Items().Size()==12 && coversReady();});
             co_await drawn(); double covers=ms(start);
             auto coverDirs=album::SourceCounters::directories.load(),coverFiles=album::SourceCounters::originals.load();
             wchar_t albumName[16]{}; swprintf_s(albumName,L"A%03d",round);
@@ -153,6 +154,8 @@ namespace winrt::HandsFreeAlbum::implementation
                 expect(m_page.next.has_value(),"album absent");
                 m_pages.push_back(m_page.next); Browse(); co_await until([this]{return Tiles().IsEnabled();});
             }
+            // A cover from the last folder page can still be enumerating its source.
+            co_await until(coversReady);
             auto beforeAlbumDirs=album::SourceCounters::directories.load(),beforeAlbumFiles=album::SourceCounters::originals.load();
             start=Clock::now(); Navigate(root,folder);
             co_await until([this]{return Tiles().IsEnabled() && m_page.album && !m_page.entries.empty();});
@@ -180,7 +183,11 @@ namespace winrt::HandsFreeAlbum::implementation
                 expect(TurnLibraryPage(1),"next image page unavailable");
                 co_await until([this]{return Tiles().IsEnabled();});
             }
-            expect(paths.size()==100 && album::SourceCounters::directories==beforeAlbumDirs+1,"missing images or repeated album listing");
+            auto listings=album::SourceCounters::directories.load()-beforeAlbumDirs;
+            if (paths.size()!=100)
+                throw std::runtime_error("expected 100 unique images, got "+std::to_string(paths.size())+" in round "+std::to_string(round));
+            if (listings!=1)
+                throw std::runtime_error("expected 1 source directory listing, got "+std::to_string(listings)+" in round "+std::to_string(round));
             m_pages.back()=target;
             Browse();
             co_await until([this]{return Tiles().IsEnabled();});
@@ -194,6 +201,10 @@ namespace winrt::HandsFreeAlbum::implementation
             start=Clock::now(); ShowLibrary(false); OpenPhoto(path);
             co_await until([&]{return m_path==path && PhotoImage().Source();}); co_await drawn();
             double photo=ms(start);
+            // The foreground timing ends at presentation. Count the one sorted successor separately from the wait.
+            co_await until([this]{return bool(m_preloadedSource);});
+            expect(m_manualDisplayed+1<m_manualList.paths.size() &&
+                   m_preloadedPath==m_manualList.paths[m_manualDisplayed+1],"wrong manual successor");
             auto photoDirs=album::SourceCounters::directories.load()-beforePhotoDirs,photoFiles=album::SourceCounters::fullImages.load()-beforeFull;
             if (round==1)
             {
@@ -225,7 +236,7 @@ namespace winrt::HandsFreeAlbum::implementation
                   <<round<<','<<std::fixed<<std::setprecision(3)<<covers<<','<<list<<','<<photo<<','<<startupDirs<<','<<startupFiles
                   <<','<<coverDirs<<','<<coverFiles<<','<<listDirs<<','<<listFiles<<','<<photoDirs<<','<<photoFiles<<','<<page1.size()<<"\n";
             expect(!startupDirs && !startupFiles && coverDirs<=12 && coverFiles<=12 && listDirs==1 && listFiles<=page1.size() &&
-                   !photoDirs && photoFiles==1,"unexpected source I/O");
+                   !photoDirs && photoFiles==2,"expected one displayed photo and one preloaded successor");
         }
         catch(hresult_error const& e) { report<<"ERROR "<<to_string(e.message())<<"\n"; }
         catch(std::exception const& e) { report<<"ERROR "<<e.what()<<"\n"; }

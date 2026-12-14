@@ -2,6 +2,7 @@
 #include "MainWindow.g.h"
 #include "ImageLoader.h"
 #include "Catalog.h"
+#include "LibraryHistory.h"
 #include "Playback.h"
 #include <map>
 #include <memory>
@@ -20,20 +21,16 @@ namespace winrt::HandsFreeAlbum::implementation
         bool m_loading{}, m_closed{}, m_selecting{};
         Microsoft::UI::Dispatching::DispatcherQueueTimer m_detailTimer{nullptr};
         winrt::fire_and_forget SelectFile();
-        struct AlbumLocation
-        {
-            std::string rootId;
-            std::filesystem::path folder;
-            album::Sort sort{album::Sort::NameDesc};
-            std::vector<std::optional<album::Cursor>> pages;
-        };
+        using AlbumLocation=album::LibraryLocation;
         AlbumLocation m_photoOrigin;
         bool m_openFromAlbum{};
         void OpenPhoto(std::filesystem::path path, std::string rootId = {});
         winrt::fire_and_forget LoadPhoto(std::filesystem::path path, album::Playback::Token playbackToken,
                                         std::optional<AlbumLocation> newOrigin = std::nullopt);
-        void RestorePhotoPage(AlbumLocation origin);
+        void RestoreLocation(AlbumLocation origin);
         void SetupShortcuts();
+        static LRESULT CALLBACK NavigationMessage(HWND window,UINT message,WPARAM wParam,LPARAM lParam,
+                                                  UINT_PTR subclass,DWORD_PTR data);
         void NavigatePhoto(int direction);
         void ShowEdgeHint(int direction);
         void EndPhotoGesture();
@@ -42,11 +39,14 @@ namespace winrt::HandsFreeAlbum::implementation
         int m_hoverEdge{};
         double m_panX{}, m_panY{};
         void ClosePhoto();
-        void ResetPhotoNavigation();
+        void ResetPhotoNavigation(bool keepPreload=false);
+        void ClearPreload();
+        winrt::fire_and_forget PrepareNextPhoto();
         bool TurnLibraryPage(int direction);
         void TurnWheelPage();
-        winrt::fire_and_forget MovePhoto(int direction);
+        void MovePhoto(int direction);
         album::Playlist m_manualList;
+        bool m_listLoading{};
         size_t m_manualDisplayed{};
         std::vector<int> m_pendingDirections;
         std::uint64_t m_listRevision{};
@@ -61,6 +61,7 @@ namespace winrt::HandsFreeAlbum::implementation
         winrt::hstring Local(std::wstring_view text) const;
         winrt::hstring Seconds(double value) const;
         void ApplyLanguage();
+        void ApplyTheme(album::Theme theme);
         void SetupSettings();
         winrt::fire_and_forget OpenSettings();
         void CloseSettings();
@@ -76,6 +77,8 @@ namespace winrt::HandsFreeAlbum::implementation
         std::stop_source m_preloadStop;
         std::filesystem::path m_preloadedPath;
         std::filesystem::file_time_type m_preloadedTime{};
+        std::uintmax_t m_preloadedBytes{};
+        album::Size m_preloadedTarget{};
         album::DecodedPhoto m_preloaded;
         Microsoft::UI::Xaml::Media::Imaging::SoftwareBitmapSource m_preloadedSource{nullptr};
         Microsoft::UI::Dispatching::DispatcherQueueTimer m_playTimer{nullptr};
@@ -139,7 +142,12 @@ namespace winrt::HandsFreeAlbum::implementation
 #endif
         winrt::fire_and_forget InitializeLibrary();
         void ShowLibrary(bool visible);
+        album::LibraryHistory m_history;
+        std::optional<bool> m_historyForward;
+        AlbumLocation CurrentLocation() const;
         void Navigate(std::optional<album::Root> root,std::filesystem::path folder = {});
+        bool MoveLibraryHistory(bool forward);
+        void ShowLocation();
         void UpdateBreadcrumb();
         winrt::fire_and_forget LoadLocations();
         int GridCapacity(bool photos);

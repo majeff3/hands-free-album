@@ -29,7 +29,7 @@ v1 升級至 v2 時以既有名稱排名、時間及縮圖補齊各排序封面�
 
 設定面板提供 WinUI `Slider` 與可讀數值，包含 **0.5 秒到 30 秒**兩端，每格 0.5 秒，首次預設 3 秒。內部以整數毫秒表示 `D`（500 至 30000）。設置中的 `defaultDurationMs` 決定下次播放面板的初始值。舊設定缺少此欄位時沿用最後一次確認的 `durationMs`。按「開始」記錄本次時長，已儲存的明確預設值可供下次使用。取消面板保留原設定及目前圖片。
 
-使用單調時鐘與 UI `DispatcherQueueTimer`，設 `IsRepeating = false`。圖片已就緒且按適合視窗顯示後才開始一段完整的 `D`。若開始時目前圖片已按該尺寸顯示，從確認開始時計算。計時到期才換圖，下一張就緒前可保留前一張。可預解碼一張後繼圖片以減少空等，預解碼完成不會提早換圖。[Microsoft 的單次計時器設定](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.dispatching.dispatcherqueue.createtimer?view=windows-app-sdk-1.8)
+使用單調時鐘與 UI `DispatcherQueueTimer`，設 `IsRepeating = false`。圖片已就緒且按適合視窗顯示後才開始一段完整的 `D`。若開始時目前圖片已按該尺寸顯示，從確認開始時計算。計時到期才換圖，下一張就緒前可保留前一張。當張顯示後立即依排序預解碼一張後繼圖片，沿用[一般檢視的快取](phase-1-viewer.md#r1-01-開啟圖片)。預解碼完成不會提早換圖，末張沒有後繼圖。[Microsoft 的單次計時器設定](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.dispatching.dispatcherqueue.createtimer?view=windows-app-sdk-1.8)
 
 ## R3-04 左右鍵及重新計時
 

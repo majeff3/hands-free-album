@@ -102,6 +102,14 @@ namespace winrt::HandsFreeAlbum::implementation
             OpenPhoto(path);
             co_await waitUntil([&]{return !m_loading && m_path==path;});
         };
+        // Let Windows route the side-button pair from the focused WinUI child.
+        auto sideButton=[this](WORD button)->IAsyncAction {
+            auto input=testInputWindow();
+            auto flags=button==XBUTTON1 ? MK_XBUTTON1 : MK_XBUTTON2;
+            SendMessageW(input,WM_XBUTTONDOWN,MAKEWPARAM(flags,button),MAKELPARAM(32,64));
+            SendMessageW(input,WM_XBUTTONUP,MAKEWPARAM(0,button),MAKELPARAM(32,64));
+            co_await waitUntil([this]{return !m_inLibrary || Tiles().IsEnabled();});
+        };
         auto album=root.path/L"行程/卷3";
         auto alias=album/L"p10.JPG";
         co_await open(alias);
@@ -110,6 +118,9 @@ namespace winrt::HandsFreeAlbum::implementation
         co_await key(VK_LEFT);
         co_await waitUntil([this]{return !m_manualList.paths.empty() && !m_loading;});
         observe("boundary-mixed-case-viewer",m_view.percent()==125 && PhotoImage().Source()==source);
+        auto revision=m_navigation;
+        co_await sideButton(XBUTTON1);
+        observe("side-back-viewer-ignored",!m_inLibrary && m_navigation==revision && PhotoImage().Source()==source);
 
         co_await open(alias);
         StartPlayback(3000);
@@ -117,6 +128,8 @@ namespace winrt::HandsFreeAlbum::implementation
         UpdateZoom(1);
         source=PhotoImage().Source();
         auto deadline=m_player.deadline();
+        co_await sideButton(XBUTTON2);
+        observe("side-forward-playback-ignored",!m_inLibrary && m_player.active() && m_player.deadline()==deadline);
         co_await key(VK_LEFT);
         co_await waitUntil([&]{return m_player.deadline() && m_player.deadline()>deadline;});
         observe("boundary-mixed-case-playback",m_player.active() && m_view.percent()==125 && PhotoImage().Source()==source);
@@ -128,8 +141,22 @@ namespace winrt::HandsFreeAlbum::implementation
         for (auto name:{L"P4.jpg",L"P3.jpg",L"P2.jpg",L"P1.jpg"}) fs::copy_file(album/name,copies/name);
         co_await ui;
         co_await open(copies/L"P4.jpg");
+        co_await waitUntil([this]{return m_preloadedSource && m_preloadedPath.filename()==L"P3.jpg";});
+        auto client=AppWindow().ClientSize();
+        auto originalPreload=m_preloadedSource;
+        AppWindow().ResizeClient({client.Width+80,client.Height+60});
+        co_await waitUntil([this,&originalPreload]{
+            auto fit=TargetPixels(1);
+            return m_preloadedSource && m_preloadedSource!=originalPreload &&
+                   m_preloadedTarget.width==fit.width && m_preloadedTarget.height==fit.height;
+        });
+        observe("manual-resize-preload",m_preloadedPath.filename()==L"P3.jpg");
+        auto ready=m_preloadedSource;
         co_await key(VK_RIGHT);
         co_await waitUntil([this]{return m_path.filename()==L"P3.jpg";});
+        observe("manual-cache-hit",PhotoImage().Source()==ready);
+        AppWindow().ResizeClient(client);
+        co_await waitUntil([this]{return m_preloadedSource && m_preloadedPath.filename()==L"P2.jpg";});
         co_await resume_background();
         fs::rename(copies/L"P2.jpg",copies/L"P2.off");
         co_await ui;
@@ -138,10 +165,10 @@ namespace winrt::HandsFreeAlbum::implementation
         co_await key(VK_LEFT);
         co_await waitUntil([this]{return !ErrorBar().IsOpen() && !m_loading;});
         observe("reverse-after-missing",m_path.filename()==L"P4.jpg");
-        co_await open(copies/L"P4.jpg");
         co_await resume_background();
         fs::rename(copies/L"P2.off",copies/L"P2.jpg");
         co_await ui;
+        co_await open(copies/L"P4.jpg");
         co_await key(VK_RIGHT);
         co_await waitUntil([this]{return m_path.filename()==L"P3.jpg";});
         co_await resume_background();
@@ -152,6 +179,7 @@ namespace winrt::HandsFreeAlbum::implementation
         co_await key(VK_RIGHT);
         co_await waitUntil([this]{return !m_loading && m_path.filename()==L"P1.jpg";});
         observe("continue-after-missing",!ErrorBar().IsOpen());
+        observe("manual-last-no-preload",!m_preloadedSource && m_preloadedPath.empty());
 
         co_await open(album/L"P3.jpg");
         ShowLibrary(true);
@@ -166,7 +194,10 @@ namespace winrt::HandsFreeAlbum::implementation
         }
         co_await waitUntil([this]{return !m_savingSort && !m_loading && !m_manualList.paths.empty();});
         observe("arrow-during-sort",m_settings.sort==album::Sort::NameAsc && m_path.filename()==L"P4.jpg");
+        co_await waitUntil([this]{return m_preloadedSource && m_preloadedPath.filename()==L"P10.jpg";});
+        observe("manual-preload-ascending",m_path.filename()==L"P4.jpg");
         ShowLibrary(true);
+        observe("library-clears-preload",!m_preloadedSource && m_preloadedPath.empty());
         SortBox().SelectedIndex(static_cast<int>(album::Sort::NameDesc));
         co_await waitUntil([this]{return !m_savingSort;});
 
@@ -217,6 +248,25 @@ namespace winrt::HandsFreeAlbum::implementation
         co_await resume_after(850ms); co_await ui;
         observe("escape-during-direct-replacement",m_inLibrary && !m_loading && !PhotoImage().Source() &&
                 m_path.empty() && m_root && m_root->id==root.id && m_folder==fs::path(L"行程/卷3"));
+        Navigate(std::nullopt);
+        m_history={};
+        Navigate(root);
+        Navigate(root,L"行程");
+        Navigate(root,L"行程/卷3");
+        co_await waitUntil([this]{return Tiles().IsEnabled();});
+        co_await sideButton(XBUTTON1);
+        observe("side-back-parent",m_root && m_root->id==root.id && m_folder==L"行程" && !m_page.album);
+        co_await sideButton(XBUTTON2);
+        observe("side-forward-album",m_folder==fs::path(L"行程/卷3") && m_page.album);
+        Navigate(std::nullopt);
+        co_await sideButton(XBUTTON1);
+        observe("side-undo-breadcrumb-jump",m_root && m_root->id==root.id && m_folder==fs::path(L"行程/卷3"));
+        co_await sideButton(XBUTTON1);
+        Navigate(root,L"行程/卷1");
+        co_await waitUntil([this]{return Tiles().IsEnabled();});
+        revision=m_navigation;
+        co_await sideButton(XBUTTON2);
+        observe("side-new-branch-clears-forward",m_navigation==revision && m_folder==fs::path(L"行程/卷1"));
         check(passed,"shortcut navigation regression; see navigation-review.csv");
     }
 
@@ -363,6 +413,22 @@ namespace winrt::HandsFreeAlbum::implementation
                   PostMessageW(focus,WM_MOUSEWHEEL,MAKEWPARAM(0,static_cast<WORD>(delta)),MAKELPARAM(point.x,point.y)),
                   "could not post wheel over the test image");
         };
+        co_await open(fixture/L"F-VIEW/FineLines.png");
+        co_await resume_after(350ms); co_await ui;
+        co_await saveView(Shell(),output/L"fit-lines.png"); co_await ui;
+        OpenSettings();
+        co_await waitUntil([this]{return m_inSettings && !m_settingsBusy;});
+        for (int theme=0;theme<3;++theme)
+        {
+            ThemeChoice().SelectedIndex(theme);
+            co_await resume_after(350ms); co_await ui;
+            check(Shell().RequestedTheme()==(theme==0 ? ElementTheme::Dark : ElementTheme::Light),
+                  "theme preview uses the wrong control palette");
+            co_await saveView(Shell(),output/(L"theme-"+std::to_wstring(theme)+L".png")); co_await ui;
+        }
+        CloseSettings();
+        check(Shell().Background().as<Media::SolidColorBrush>().Color()==Windows::UI::Color{255,255,255,255},
+              "cancelling preview did not restore white");
         auto mixed=fixture/L"F-FORMATS/Mixed";
         co_await open(mixed/L"P1.SvG");
         auto fitted=m_decoded.width;
@@ -551,7 +617,7 @@ namespace winrt::HandsFreeAlbum::implementation
         co_await begin(1000);
         auto started=m_playEvents.front().time;
         auto originalDeadline=m_player.deadline();
-        bool resized=false;
+        bool resized=false,refreshed=false;
         std::ofstream frames(output/L"frames.csv",std::ios::binary);
         frames<<"file,ms,photo,width,height\n"<<std::fixed<<std::setprecision(3);
         int i=0;
@@ -567,6 +633,12 @@ namespace winrt::HandsFreeAlbum::implementation
                 }
                 check(m_player.deadline()==originalDeadline,"resize restarted playback clock"); resized=true;
             }
+            if (resized && m_player.deadline()==originalDeadline && m_preloadedSource)
+            {
+                auto fit=TargetPixels(1);
+                refreshed=m_preloadedTarget.width==fit.width && m_preloadedTarget.height==fit.height &&
+                          m_preloadedPath.filename()==L"Portrait.jpeg";
+            }
             auto size=album::fit(m_view.original(),ViewportSize());
             check(m_view.percent()==100 && std::abs(PhotoImage().Width()-size.width)<1 && std::abs(PhotoImage().Height()-size.height)<1,"fit mismatch during playback");
             auto frame="frame-"+std::to_string(i++)+".png";
@@ -575,6 +647,7 @@ namespace winrt::HandsFreeAlbum::implementation
             co_await saveView(Shell(),output/L"frames"/frame);
             co_await resume_after(40ms); co_await ui;
         }
+        check(refreshed,"playback did not refresh its successor after resize");
         check(resized && m_player.holding() && m_path.filename()==L"Portrait.jpeg","portrait last frame");
         log(0,"fit-resize");
         co_await saveView(Shell(),output/L"last.png");

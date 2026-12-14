@@ -123,6 +123,12 @@ def build_small(base):
     picture(view / "Grid.bmp", "BMP", (800, 600))
     picture(view / "Large.jpg", "LARGE", (6000, 4000))
     Image.new("RGB", (8192, 2), "teal").save(view / "Panorama.png")
+    # Each 5 x 5 source block has one black column. At fit size it should
+    # contribute 20% of the output regardless of the column's position.
+    stripes = Image.frombytes("L", (4000, 1), bytes(0 if x % 5 == (x // 5) % 5 else 255 for x in range(4000)))
+    stripes = stripes.resize((4000, 3000), Image.Resampling.NEAREST)
+    stripes.save(view / "FineLines.png")
+    stripes.save(view / "FineLines.jpg", quality=98)
 
     for number, album_hour in album_hours.items():
         album = lib / "甲" / "行程" / f"卷{number}"

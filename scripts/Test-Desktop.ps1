@@ -41,7 +41,7 @@ for ($i=0; $i -le $Rounds; $i++) {
     if ([int]$sample.covers_dirs -gt 12 -or [int]$sample.covers_files -gt 12 -or
         [int]$sample.list_dirs -ne 1 -or [int]$sample.page_size -lt 1 -or [int]$sample.list_files -gt [int]$sample.page_size) { throw "Unexpected cover or album I/O in $result." }
     if ($i -gt 0 -and ($sample.covers_dirs -ne '0' -or $sample.covers_files -ne '0')) { throw "Cached covers reopened the source in $result." }
-    if ($sample.photo_files -cne '1') { throw "Expected a single original photo read in $result." }
+    if ($sample.photo_files -cne '2') { throw "Expected the displayed photo and one preloaded successor in $result." }
     if ($i -gt 0) { $samples += $sample }
 }
 $samples | Export-Csv -NoTypeInformation -Encoding utf8 (Join-Path $output 'samples.csv')

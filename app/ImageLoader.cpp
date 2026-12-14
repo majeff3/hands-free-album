@@ -100,6 +100,7 @@ namespace album
             frame={x,y,fw,fh};
         }
         BitmapTransform transform;
+        transform.InterpolationMode(BitmapInterpolationMode::Fant);
         transform.ScaledWidth(frame.Width);
         transform.ScaledHeight(frame.Height);
         auto bitmap=readResult(decoder.GetSoftwareBitmapAsync(BitmapPixelFormat::Bgra8,BitmapAlphaMode::Premultiplied,
@@ -139,6 +140,8 @@ namespace album
         if (original.width <= 0 || original.height <= 0) throw hresult_invalid_argument(L"無效的圖片尺寸。");
         auto scale = decodeScale(original,targetPixels);
         BitmapTransform transform;
+        // Average the source footprint of each output pixel when fitting large photos.
+        transform.InterpolationMode(BitmapInterpolationMode::Fant);
         transform.ScaledWidth(std::max(1u, static_cast<unsigned>(std::lround(decoder.PixelWidth() * scale))));
         transform.ScaledHeight(std::max(1u, static_cast<unsigned>(std::lround(decoder.PixelHeight() * scale))));
         auto bitmap = readResult(decoder.GetSoftwareBitmapAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied,

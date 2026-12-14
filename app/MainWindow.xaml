@@ -125,9 +125,32 @@
         <TextBlock x:Name="RootsHeading" Text="相冊庫資料夾" Style="{StaticResource SubtitleTextBlockStyle}"/>
         <StackPanel x:Name="PathRows" Spacing="8"/>
         <Button x:Name="AddPathButton" Content="新增路徑" AutomationProperties.AutomationId="AddPath"/>
-        <ComboBox x:Name="LanguageChoice" Header="介面語言" MinWidth="190" Margin="0,10,0,0" AutomationProperties.AutomationId="Language">
-          <ComboBoxItem Content="繁體中文"/><ComboBoxItem Content="简体中文"/><ComboBoxItem Content="English"/>
-        </ComboBox>
+        <Grid ColumnSpacing="16" Margin="0,10,0,0">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*" MaxWidth="200"/><ColumnDefinition Width="*" MaxWidth="200"/></Grid.ColumnDefinitions>
+          <ComboBox x:Name="LanguageChoice" Header="介面語言" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="Language">
+            <ComboBoxItem Content="繁體中文"/><ComboBoxItem Content="简体中文"/><ComboBoxItem Content="English"/>
+          </ComboBox>
+          <ComboBox x:Name="ThemeChoice" Grid.Column="1" Header="主題外觀" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="Theme">
+            <ComboBoxItem>
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <Ellipse Width="16" Height="16" Fill="#171717" Stroke="#808080"/>
+                <TextBlock x:Name="BlackThemeLabel" Text="黑"/>
+              </StackPanel>
+            </ComboBoxItem>
+            <ComboBoxItem>
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <Ellipse Width="16" Height="16" Fill="White" Stroke="#808080"/>
+                <TextBlock x:Name="WhiteThemeLabel" Text="白"/>
+              </StackPanel>
+            </ComboBoxItem>
+            <ComboBoxItem>
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <Ellipse Width="16" Height="16" Fill="#F7EAC2" Stroke="#AA9153"/>
+                <TextBlock x:Name="YellowThemeLabel" Text="黃（護眼）"/>
+              </StackPanel>
+            </ComboBoxItem>
+          </ComboBox>
+        </Grid>
         <StackPanel Spacing="4" MaxWidth="480" HorizontalAlignment="Left">
           <TextBlock x:Name="DefaultTimeTitle" Text="預設播放時間" Style="{StaticResource BodyStrongTextBlockStyle}"/>
           <TextBlock x:Name="DefaultTimeValue" AutomationProperties.AutomationId="DefaultDurationValue"/>

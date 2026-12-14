@@ -44,7 +44,7 @@ namespace winrt::HandsFreeAlbum::implementation
     {
         Shell().Loaded([this](auto&&,auto&&){ if (!m_catalog) InitializeLibrary(); });
         LibraryButton().Click([this](auto&&,auto&&){ ShowLibrary(true); });
-        ViewerButton().Click([this](auto&&,auto&&){ ShowLibrary(false); });
+        ViewerButton().Click([this](auto&&,auto&&){ ShowLibrary(false); PrepareNextPhoto(); });
         AddButton().Click([this](auto&&,auto&&){ EditRoots(true); });
         RemoveButton().Click([this](auto&&,auto&&){ EditRoots(false); });
         RefreshButton().Click([this](auto&&,auto&&){ if (m_root) Scan(*m_root); });
@@ -134,10 +134,18 @@ namespace winrt::HandsFreeAlbum::implementation
         co_await ui;
         if (m_closed) co_return;
         if (!error.empty()) { ShowError(L"無法載入相冊庫",error); co_return; }
+        // A directly opened photo may already have a list in the startup sort order.
+        bool reorder=!m_path.empty() && m_settings.sort!=settings.sort;
         m_settings=std::move(settings);
+        ApplyTheme(m_settings.theme);
         ApplyLanguage();
         SortBox().SelectedIndex(static_cast<int>(m_settings.sort));
         m_catalogReady=true;
+        if (reorder)
+        {
+            ResetPhotoNavigation();
+            PrepareNextPhoto();
+        }
         m_legacyIndex=!upgradeWarning.empty();
         SortBox().IsEnabled(upgradeWarning.empty());
         UpdatePlayControls();
@@ -170,10 +178,17 @@ namespace winrt::HandsFreeAlbum::implementation
         LibraryPanel().Visibility(visible?Visibility::Visible:Visibility::Collapsed);
         PathBar().Visibility(LibraryPanel().Visibility());
         if (visible) Browse();
-        else { Shell().UpdateLayout(); LayoutPhoto(false); }
+        else { m_historyForward.reset(); Shell().UpdateLayout(); LayoutPhoto(false); }
     }
 
-    void MainWindow::RestorePhotoPage(AlbumLocation origin)
+    MainWindow::AlbumLocation MainWindow::CurrentLocation() const
+    {
+        auto imagePage=!m_pages.empty() && m_pages.back() && m_pages.back()->kind==album::Kind::Image;
+        return {m_root ? m_root->id : std::string{},m_folder,m_settings.sort,m_pages,
+                imagePage ? m_imageCapacity : m_coverCapacity};
+    }
+
+    void MainWindow::RestoreLocation(AlbumLocation origin)
     {
         auto root=std::find_if(m_settings.roots.begin(),m_settings.roots.end(),
             [&](auto const& item){return item.id==origin.rootId;});
@@ -182,22 +197,51 @@ namespace winrt::HandsFreeAlbum::implementation
         {
             m_root.reset();
             m_folder.clear();
-            return;
+            if (!origin.rootId.empty()) return;
         }
-        m_root=*root;
-        m_folder=std::move(origin.folder);
-        if (origin.sort==m_settings.sort) m_pages=std::move(origin.pages);
+        else
+        {
+            m_root=*root;
+            m_folder=std::move(origin.folder);
+        }
+        if (origin.sort!=m_settings.sort || origin.pages.empty()) return;
+        auto const& cursor=origin.pages.back();
+        if (origin.pageSize && cursor && !cursor->imageBookmark &&
+            origin.pageSize!=GridCapacity(cursor->kind==album::Kind::Image)) return;
+        m_pages=std::move(origin.pages);
     }
 
     void MainWindow::Navigate(std::optional<album::Root> root,std::filesystem::path folder)
+    {
+        AlbumLocation destination{root ? root->id : std::string{},folder.make_preferred(),m_settings.sort,{}};
+        m_historyForward.reset();
+        m_history.visit(CurrentLocation(),destination);
+        m_root=std::move(root);
+        m_folder=std::move(destination.folder);
+        m_pages.clear();
+        ShowLocation();
+    }
+
+    bool MainWindow::MoveLibraryHistory(bool forward)
+    {
+        if (!m_inLibrary || m_inSettings || m_closed || m_selecting || m_changingRoots || m_savingSort ||
+            SortBox().IsDropDownOpen() || LocationFlyout().IsOpen()) return false;
+        auto destination=m_history.move(forward,CurrentLocation());
+        if (destination)
+        {
+            m_historyForward=forward;
+            RestoreLocation(std::move(*destination));
+            ShowLocation();
+        }
+        return true;
+    }
+
+    void MainWindow::ShowLocation()
     {
         LocationFlyout().Hide();
         m_childStop.request_stop();
         ErrorBar().IsOpen(false);
         m_libraryWheelDelta=0;
-        m_root=std::move(root);
-        m_folder=folder.make_preferred();
-        m_pages.assign(1,std::nullopt);
         Browse();
     }
 
@@ -336,7 +380,8 @@ namespace winrt::HandsFreeAlbum::implementation
             // Align a copy. Repeated resizes must not move the saved image towards the start.
             cursor->rank-=cursor->rank%imagesPerPage;
         }
-        else if (cursor && (cursor->kind==album::Kind::Image ? imagesPerPage!=m_imageCapacity : coversPerPage!=m_coverCapacity))
+        else if (cursor && !cursor->imageBookmark &&
+                 (cursor->kind==album::Kind::Image ? imagesPerPage!=m_imageCapacity : coversPerPage!=m_coverCapacity))
         {
             // Indexed folders and legacy albums use keysets tied to their original capacity.
             m_pages.assign(1,std::nullopt);
@@ -344,7 +389,7 @@ namespace winrt::HandsFreeAlbum::implementation
         }
         m_coverCapacity=coversPerPage;
         m_imageCapacity=imagesPerPage;
-        UpdateBreadcrumb();
+        Breadcrumb().IsEnabled(false);
         Tiles().IsEnabled(false);
         LocationButton().IsEnabled(false);
         AddButton().IsEnabled(!m_changingRoots && !m_legacyIndex);
@@ -362,8 +407,30 @@ namespace winrt::HandsFreeAlbum::implementation
             co_await ui;
             if (revision!=m_navigation || m_closed) co_return;
         }
-        if (page.restarted || (page.imageStart && !cursor)) m_pages.assign(1,page.imageStart);
+        if (error.empty() && page.generation && !page.found && !folder.empty())
+        {
+            m_history.forget(CurrentLocation());
+            auto next=m_historyForward ? m_history.skipMissing(*m_historyForward) : std::nullopt;
+            if (next) RestoreLocation(std::move(*next));
+            else
+            {
+                m_historyForward.reset();
+                m_folder=folder.parent_path();
+                m_pages.clear();
+            }
+            ShowLocation();
+            co_return;
+        }
+        m_historyForward.reset();
+        if (page.restarted || (page.imageStart && (!cursor || cursor->imageBookmark)))
+        {
+            m_pages.assign(1,page.imageStart);
+            if (!page.restarted && cursor && cursor->imageBookmark)
+                m_pages.back()->rank=cursor->rank;
+        }
         m_page=std::move(page);
+        UpdateBreadcrumb();
+        Breadcrumb().IsEnabled(true);
         DrawPage();
         if (!error.empty())
         {
@@ -588,6 +655,7 @@ namespace winrt::HandsFreeAlbum::implementation
         {
             m_settings.roots=std::move(settings.roots);
             Navigate(selected);
+            m_history.rootsChanged(m_settings.roots);
             if (selected && (needsScan || m_scans.contains(selected->id))) Scan(*selected);
         }
         else Browse();

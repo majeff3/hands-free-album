@@ -2,6 +2,7 @@
 #include "Catalog.h"
 #include "Database.h"
 #include "ImageLoader.h"
+#include "LibraryHistory.h"
 #include <winrt/Windows.Foundation.h>
 #include <algorithm>
 #include <chrono>
@@ -21,6 +22,58 @@ static Id countRows(Catalog const& lib,char const* query)
     sql::Statement count(db,query);
     require(count.next(),"missing SQL count");
     return count.number(0);
+}
+
+static Cursor historyTests(Catalog const& lib,Root const& a,Root const& b,Cursor const& page)
+{
+    LibraryHistory history;
+    LibraryLocation home,group{a.id,L"行程",Sort::NameDesc,{}};
+    LibraryLocation book{a.id,L"行程\\卷3",Sort::NameDesc,{page}};
+    LibraryLocation other{b.id,book.folder,Sort::NameDesc,{}};
+    require(!history.move(false,home) && !history.move(true,home),"empty navigation boundaries");
+    history.visit(home,group);
+    history.visit(group,book);
+    history.visit(book,home);
+    auto previous=history.move(false,home);
+    require(previous && previous->samePlace(book),"back after multi-level jump");
+    auto bookmark=previous->pages.back().value();
+    require(bookmark.imageBookmark && !bookmark.files && page.files,"history retained album snapshot");
+    require(lib.page(b.id,book.folder).album,"second album did not replace the cached file list");
+    auto restored=lib.page(a.id,book.folder,bookmark,12,2);
+    require(!restored.restarted && restored.imageStart && restored.imageStart->files && restored.imageStart->files!=page.files &&
+            restored.entries.at(0).name==L"P3.jpg","album page was not restored");
+    auto beyond=bookmark;
+    beyond.rank=100;
+    require(lib.page(a.id,book.folder,beyond,12,2).restarted,"outdated image position left an empty page");
+    auto at=[](std::optional<LibraryLocation> location,LibraryLocation const& expected){
+        return location && location->samePlace(expected);
+    };
+    require(at(history.move(false,book),group),"back to group");
+    history.visit(group,group);
+    require(at(history.move(true,group),book),"same location lost forward");
+    history.visit(book,other);
+    require(!history.move(true,other),"new branch retained forward");
+    require(at(history.move(false,other),book),"identical paths across roots merged");
+    history.rootsChanged({a});
+    require(!history.move(true,book),"removed root remained in forward");
+    history.rootsChanged({b});
+    require(!history.move(false,home),"removed root remained in back");
+
+    history.visit(home,group);
+    history.visit(group,book);
+    history.visit(book,other);
+    auto direction=false;
+    require(at(history.move(direction,other),book),"missing back candidate");
+    history.forget(book);
+    require(at(history.skipMissing(direction),group) && !direction,"did not skip a missing intermediate folder");
+    require(at(history.move(true,group),other),"opposite history retained a missing folder");
+    require(at(history.move(false,other),group),"back after skipping a missing folder");
+    direction=true;
+    require(at(history.move(direction,group),other),"missing forward candidate");
+    history.forget(other);
+    require(at(history.skipMissing(direction),group) && !direction,"did not return to the last valid location");
+    require(!history.move(true,group) && at(history.move(false,group),home),"failed move changed navigation boundaries");
+    return bookmark;
 }
 
 static void groupedPages(fs::path const& fixture)
@@ -101,6 +154,19 @@ static void adaptiveImagePages(fs::path const& fixture)
     }
     require(index==270 && !cursor && SourceCounters::directories==dirs+1 && SourceCounters::originals==opens,
             "resizing re-enumerated the album, read originals or lost the last page");
+    auto bookmark=*all.imageStart;
+    bookmark.files.reset();
+    bookmark.imageBookmark=true;
+    bookmark.rank=248;
+    for (int capacity:{8,30,8})
+    {
+        auto restored=lib.page(root.id,L"album",bookmark,12,capacity);
+        require(!restored.restarted && restored.imageStart->rank==248-248%capacity &&
+                restored.entries.at(248%capacity).relative==all.entries.at(248).relative,"restored page lost its image anchor");
+    }
+    bookmark.rank=273; // Its aligned offset (240) would still fit.
+    auto missing=lib.page(root.id,L"album",bookmark,12,40);
+    require(missing.restarted && missing.imageStart->rank==0,"invalid bookmark was accepted after aligning it");
     std::cout<<"PASS adaptive image pages, 270 photos, one sorted snapshot and no original reads\n";
 }
 
@@ -113,6 +179,7 @@ static void settingsTests(fs::path const& fixture)
     auto original=lib.initialize();
     require(original.language==Language::Traditional && original.playbackDefaultMs()==7000,"legacy preferences");
     require(original.covers.width==140 && original.covers.perPage==12,"legacy cover layout");
+    require(original.theme==Theme::White,"legacy theme default");
     auto source=fixture/L"settings-source";
     auto first=source/L"first",second=source/L"second",other=source/L"other",moved=source/L"renamed";
     for (auto const& dir : {first,second,other}) {
@@ -120,12 +187,13 @@ static void settingsTests(fs::path const& fixture)
         fs::copy_file(fixture/L"F-VIEW/Alpha.png",dir/L"photo.png");
     }
     fs::path copiedPath=L"\""+first.native()+L"\"";
-    auto settings=lib.applySettings(original,{{{},copiedPath},{{},second}},Language::English,500);
+    auto settings=lib.applySettings(original,{{{},copiedPath},{{},second}},Language::English,500,{},Theme::Yellow);
     auto a=settings.roots[0],b=settings.roots[1];
     require(a.path==first && b.path==second,"Explorer copy-as-path was not normalized");
     auto generation=lib.rebuild(a);
     lib.setDuration(2500);
     lib.setSort(Sort::DateDesc);
+    require(lib.settings().theme==Theme::Yellow,"playback or sort overwrote theme");
     require(lib.settings().playbackDefaultMs()==500 && lib.settings().durationMs==2500,"playback overwrote explicit default");
     fs::rename(first,moved);
     settings=lib.applySettings(settings,{{a.id,moved},{b.id,second}},Language::Simplified,30000);
@@ -148,11 +216,15 @@ static void settingsTests(fs::path const& fixture)
     require(settings.roots[0].id!=a.id && settings.roots[1]==b && lib.generation(a.id)==0 &&
             lib.generation(settings.roots[0].id)==0,"replacement used another folder's index");
     require(rejected({{b.id,second}},5000),"stale settings overwrote a different root list");
-    auto merged=lib.applySettings(snapshot,paths,Language::Simplified,5000);
+    auto merged=lib.applySettings(snapshot,paths,Language::Simplified,5000,{},Theme::Black);
+    bool conflict=false;
+    try { lib.applySettings(snapshot,paths,Language::English,5000,{},Theme::White); }
+    catch (winrt::hresult_changed_state const&) { conflict=true; }
+    require(conflict && lib.settings().theme==Theme::Black,"conflicting appearance was saved");
     require(merged.roots==settings.roots && merged.language==Language::Simplified,"disjoint settings changes were lost");
     settings=lib.applySettings(merged,{{b.id,second}},Language::Simplified,5000);
     auto reopened=Catalog(data).initialize();
-    require(reopened.roots.size()==1 && reopened.roots.front()==b && reopened.defaultDurationMs==5000 &&
+    require(reopened.theme==Theme::Black && reopened.roots.size()==1 && reopened.roots.front()==b && reopened.defaultDurationMs==5000 &&
             reopened.language==Language::Simplified && fs::is_regular_file(other/L"photo.png"),"reopen or removal changed sources");
     std::cout<<"PASS preferences, legacy migration, atomic validation and independent playback default\n";
     std::cout<<"PASS settings folder replacement, relocation, offline roots and concurrent edits\n";
@@ -245,6 +317,40 @@ static void lazyCoverTests(fs::path const& fixture)
             lib.loadCover(root,gen,album,Sort::DateAsc).empty() && SourceCounters::directories==afterRefresh,
             "refresh retained obsolete covers or allowed a stale thumbnail request to read the source");
     std::cout<<"PASS cover-only import, subtree count, one album listing, cold sort, corrupt first cover and cancellation\n";
+}
+
+static void hiddenSidecarTests(fs::path const& fixture)
+{
+    auto source=fixture/L"sidecar-source";
+    auto book=source/L"圖片";
+    fs::create_directories(book);
+    auto photo=book/L"Photo.jpg";
+    fs::copy_file(fixture/L"F-LIB/乙/行程/卷3/P3.jpg",photo);
+    auto hidden=book/L"._Photo.JPG";
+    auto system=book/L"Z.jpg";
+    std::ofstream(hidden,std::ios::binary)<<"sidecar";
+    std::ofstream(system,std::ios::binary)<<"system";
+    winrt::check_bool(SetFileAttributesW(hidden.c_str(),FILE_ATTRIBUTE_HIDDEN));
+    winrt::check_bool(SetFileAttributesW(system.c_str(),FILE_ATTRIBUTE_SYSTEM));
+    Catalog lib(fixture/L"sidecar-data");
+    lib.initialize();
+    auto root=lib.add(source);
+    lib.setSort(Sort::NameAsc);
+    auto opens=SourceCounters::originals.load();
+    auto gen=lib.rebuild(root);
+    require(SourceCounters::originals==opens+1,"sidecar opened during cover selection");
+    for (auto sort:{Sort::NameAsc,Sort::NameDesc,Sort::DateAsc,Sort::DateDesc})
+    {
+        require(!lib.loadCover(root,gen,book.filename(),sort).empty(),"missing visible cover");
+        auto group=lib.page(root.id,{},{},12,50,sort);
+        require(group.total==1 && group.entries.at(0).coverPath.filename()==photo.filename(),"wrong cover after sorting");
+        auto images=lib.page(root.id,book.filename(),{},12,50,sort);
+        require(images.total==1 && images.entries.at(0).name==photo.filename().native(),"sidecar included in album");
+        require(lib.playlist(photo,sort,root.id).paths==std::vector<fs::path>{photo} &&
+                folderPlaylist(photo,sort).paths==std::vector<fs::path>{photo},"sidecar included in playback");
+    }
+    require(fs::exists(hidden) && fs::exists(system),"sidecar or system file removed");
+    std::cout<<"PASS hidden and system sidecars excluded from cover selection, album and playback in all four sorts\n";
 }
 
 static void reviewLazyReads(fs::path const& fixture)
@@ -376,6 +482,7 @@ void catalogTests(fs::path const& input)
 
     auto first=lib.page(a.id,L"行程\\卷3",{},12,2), second=lib.page(a.id,L"行程\\卷3",first.next,12,2);
     require(first.next && first.next->kind==Kind::Image && second.entries.size()==2 && second.entries.front().name==L"P3.jpg","image page cursor");
+    auto bookmark=historyTests(lib,a,b,*first.next);
     fs::copy_file(folder/L"P1.jpg",folder/L"P20.jpg"); fs::remove(folder/L"P10.jpg"); fs::rename(folder/L"P2.jpg",folder/L"P12.jpg");
     auto previous=lib.generation(a.id);
     bool injected=false;
@@ -386,6 +493,9 @@ void catalogTests(fs::path const& input)
     require(injected && lib.generation(a.id)==previous && lib.generation(b.id)==gb,"failed generation published");
     lib.rebuild(a);
     auto updated=lib.page(a.id,L"行程\\卷3",first.next,12,2);
+    auto revisited=lib.page(a.id,L"行程\\卷3",bookmark,12,2);
+    require(revisited.restarted && revisited.entries.at(0).name==L"P20.jpg","stale history crossed index generations");
+    std::cout<<"PASS T2-19 library back, forward, branching, root removal and image bookmarks\n";
     require(updated.restarted && updated.entries[0].name==L"P20.jpg" && updated.entries[1].name==L"P12.jpg","refresh and restart stale cursor");
     auto after=lib.page(a.id,L"行程"); auto album=std::find_if(after.entries.begin(),after.entries.end(),[](auto const& r){return r.name==L"卷3";});
     require(album!=after.entries.end() && album->coverPath==updated.entries[0].relative,"updated cover");
@@ -414,6 +524,7 @@ void catalogTests(fs::path const& input)
     require(lib.initialize().roots.size()==settings.roots.size() && lib.generation(b.id)>0 && lib.page(b.id,L"行程\\卷3").entries.size()==1,"corrupt database recovery");
     std::cout<<"PASS T2-09 corrupt database reconstructed from saved roots\n";
     lazyCoverTests(fixture);
+    hiddenSidecarTests(fixture);
     reviewLazyReads(fixture);
     settingsTests(fixture);
     coverLayoutTests(fixture);
