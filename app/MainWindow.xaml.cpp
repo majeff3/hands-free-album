@@ -33,6 +33,7 @@ namespace winrt::HandsFreeAlbum::implementation
         Closed([this](auto&&, auto&&) {
             EndPhotoGesture();
             m_closed = true;
+            m_albumEditStop.request_stop();
             StopPlayback();
             for (auto& job : m_scans) job.second.cancel.request_stop();
             ++m_navigation;

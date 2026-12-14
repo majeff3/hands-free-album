@@ -79,6 +79,7 @@
     <ClCompile Include="ImageLoader.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="MainWindow.xaml.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Library.cpp" />
+    <ClCompile Include="MainWindow.Albums.cpp" />
     <ClCompile Include="MainWindow.Settings.cpp" />
     <ClCompile Include="MainWindow.Language.cpp" />
     <ClCompile Include="MainWindow.Input.cpp" />

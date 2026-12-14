@@ -1,0 +1,9 @@
+PASS album menu and file sizes
+PASS cancelled delete
+PASS recycle and refresh
+PASS Ctrl+Z refused an occupied path
+PASS Ctrl+Z restored original folder and sidecar
+PASS Ctrl+Y and second Ctrl+Z
+PASS Ctrl+Y refused a replacement
+PASS right click opened album menu, delete entry and properties with the expected path
+PASS desktop playback cases

@@ -123,6 +123,20 @@ namespace winrt::HandsFreeAlbum::implementation
         unsigned m_thumbnailJobs{};
         std::stop_source m_thumbStop, m_pageStop;
         void SetupLibrary();
+        enum class AlbumCommand { Properties, Delete, Undo, Redo };
+        struct AlbumEdit
+        {
+            album::Root root;
+            std::filesystem::path relative;
+            std::string fileId, parentId;
+            album::Bytes binItem;
+        };
+        std::vector<AlbumEdit> m_undoAlbums,m_redoAlbums;
+        bool m_albumBusy{};
+        std::stop_source m_albumEditStop;
+        void AttachAlbumMenu(Microsoft::UI::Xaml::Controls::StackPanel const& tile,std::size_t index);
+        winrt::fire_and_forget RunAlbumCommand(AlbumCommand command,AlbumEdit edit);
+        void RefreshAfterEdit(AlbumEdit const& edit,std::vector<album::Root> const& affected);
 #ifdef ALBUM_DESKTOP_TESTS
         struct ThumbnailStart { std::uint64_t revision; int index, first, last; };
         std::vector<ThumbnailStart> m_thumbnailStarts;

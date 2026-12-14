@@ -1,0 +1,9 @@
+PASS album menu and file sizes
+PASS cancelled delete
+PASS recycle and refresh
+PASS Ctrl+Z refused an occupied path
+PASS Ctrl+Z restored original folder and sidecar
+PASS Ctrl+Y and second Ctrl+Z
+FAIL registered album alias protected
+FAIL retry after interrupted index refresh
+ERROR album edit safety regression

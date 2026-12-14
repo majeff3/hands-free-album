@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([Parameter(Mandatory)][string] $Executable,[switch] $Mouse,[switch] $Pan,[switch] $Edges,[switch] $SideButtons,[switch] $HistoryOnly,[switch] $ThemeOnly,[string] $Formats)
+param([Parameter(Mandatory)][string] $Executable,[switch] $Mouse,[switch] $Pan,[switch] $Edges,[switch] $SideButtons,[switch] $HistoryOnly,[switch] $ThemeOnly,[switch] $AlbumMenuOnly,[string] $Formats)
 
 $ErrorActionPreference='Stop'
 $exe=(Resolve-Path -LiteralPath $Executable).Path
@@ -79,6 +79,10 @@ public static class AlbumSettingsPicker {
         ClickAt(window,x,y,0);
     }
     public static void ClickAt(IntPtr window,int x,int y,uint side) {
+        ClickAt(window,x,y,side,false);
+    }
+    public static void ClickAt(IntPtr window,int x,int y,uint side,bool right) {
+        if (right && (side!=0 || GetAsyncKeyState(2)<0)) throw new InvalidOperationException("Expected released right button.");
         if (side>2 || GetAsyncKeyState(5)<0 || GetAsyncKeyState(6)<0)
             throw new InvalidOperationException("Expected released mouse side buttons.");
         if (!OnWindow(window,x,y)) throw new InvalidOperationException("Click target is outside the test window.");
@@ -89,8 +93,8 @@ public static class AlbumSettingsPicker {
             if (!GetCursorPos(out current) || current.X!=x || current.Y!=y || GetAncestor(WindowFromPoint(current),2)!=window)
                 throw new InvalidOperationException("Test pointer moved away from the target.");
             if (side!=0 && !InForeground(window)) throw new InvalidOperationException("Test window lost focus before side button.");
-            var inputs=new [] { new Input { Mouse=new MouseInput { Flags=side==0 ? 2u : 0x80u, Data=side } },
-                                new Input { Mouse=new MouseInput { Flags=side==0 ? 4u : 0x100u, Data=side } } };
+            var inputs=new [] { new Input { Mouse=new MouseInput { Flags=right ? 8u : side==0 ? 2u : 0x80u, Data=side } },
+                                new Input { Mouse=new MouseInput { Flags=right ? 16u : side==0 ? 4u : 0x100u, Data=side } } };
             if (side==0) {
                 if (SendInput(2,inputs,Marshal.SizeOf(typeof(Input)))!=2) throw new InvalidOperationException("Mouse input failed.");
             } else {
@@ -874,6 +878,32 @@ function Test-HistoryRestoration {
 }
 
 Write-Output "Fixture $qa"
+if ($AlbumMenuOnly) {
+    try {
+        Start-Album
+        Click 'Settings'
+        Click 'AddPath'
+        Set-PathField 0 (Join-Path $qa 'Alpha')
+        Click 'SaveSettings'
+        Click-AlbumItem 'Alpha'
+        $tile=Page-Action 'AlbumItems' 'Album1'
+        $hwnd=$app.MainWindowHandle
+        if (![AlbumSettingsPicker]::SetWindowPos($hwnd,[IntPtr](-1),0,0,0,0,0x43)) { throw 'Could not show the test window' }
+        try {
+            $rect=$tile.Current.BoundingRectangle
+            $x=[int]($rect.Left+$rect.Width/2); $y=[int]($rect.Top+$rect.Height/3)
+            [void](Wait-For 'unobstructed test cover' { [AlbumSettingsPicker]::ReadyForMouse($hwnd,$x,$y) })
+            [AlbumSettingsPicker]::ClickAt($hwnd,$x,$y,0,$true)
+            if ((Control 'DeleteAlbum').Current.Name -ne '刪除') { throw 'Delete menu label' }
+            Click 'AlbumProperties'
+            [void](Wait-For 'album path in properties' {
+                Elements ([Windows.Automation.AutomationElement]::NameProperty) (Join-Path $qa 'Alpha\Album1')
+            })
+            Write-Output 'PASS right click opened album menu, delete entry and properties with the expected path'
+        } finally { [void][AlbumSettingsPicker]::SetWindowPos($hwnd,[IntPtr](-2),0,0,0,0,0x13) }
+    } finally { Close-Album }
+    return
+}
 if ($ThemeOnly) {
     try {
         Start-Album

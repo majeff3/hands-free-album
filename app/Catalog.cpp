@@ -465,6 +465,60 @@ PRAGMA user_version=1;
         return !s.next();
     }
 
+    bool includesPath(fs::path const& base,fs::path const& child)
+    {
+        auto current=child.begin();
+        for (auto const& part:base)
+        {
+            if (current==child.end() || !samePath(part,*current)) return false;
+            ++current;
+        }
+        return !base.empty();
+    }
+
+    std::vector<Root> Catalog::editAlbum(Root const& origin,fs::path const& path,std::string const& fileId,
+                                        bool restoring,std::stop_token stop,std::function<void()> const& move) const
+    {
+        // Serialize edits with publication so a pre-edit scan cannot clear our retry marker.
+        FileLock writer(m_data/L"scan.lock",stop);
+        FileLock registrations(m_data/L"settings.lock",stop);
+        auto roots=readSettings(m_data).roots;
+        if (!restoring && std::find(roots.begin(),roots.end(),origin)==roots.end())
+            throw hresult_changed_state(L"相冊位置已變更，請重新整理。");
+        auto physical=fs::canonical(path.parent_path())/path.filename();
+        auto volume=[](std::string_view id) {return id.substr(0,id.find('-'));};
+        std::vector<Root> affected;
+        for (auto const& root:roots)
+        {
+            bool inside=includesPath(path,root.path) || (!fileId.empty() && root.fileId==fileId);
+            bool covers=includesPath(root.path,path);
+            if (!inside && !covers && volume(root.fileId)==volume(fileId))
+            {
+                // Another root can reach this album via a junction or an alternate spelling.
+                std::error_code ec;
+                auto actual=fs::canonical(root.path,ec);
+                if (!ec)
+                {
+                    inside=includesPath(physical,actual);
+                    covers=includesPath(actual,physical);
+                }
+            }
+            if (!restoring && inside) throw hresult_invalid_argument(L"請先移除相冊中的相冊庫入口。");
+            if (covers || (restoring && inside)) affected.push_back(root);
+        }
+        checkStop(stop);
+        {
+            // Startup already retries a missing format_gen until a scan publishes.
+            Connection db(database(),true);
+            Transaction tx(db,true);
+            Statement dirty(db,"UPDATE RootState SET format_gen=NULL WHERE root_id=?");
+            for (auto const& root:affected) { dirty.bind(1,root.id); dirty.run(); }
+            tx.commit();
+        }
+        move();
+        return affected;
+    }
+
     void Catalog::refreshFormats(Root const& root,std::stop_token stop) const
     {
         FileLock writer(m_data/L"scan.lock",stop);

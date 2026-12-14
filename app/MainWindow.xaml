@@ -75,8 +75,9 @@
         </Flyout></DropDownButton.Flyout>
       </DropDownButton>
     </Grid>
-    <Grid x:Name="LibraryPanel" Grid.Row="1" Grid.ColumnSpan="2" Visibility="Collapsed" RowSpacing="8" Padding="12,0,12,10" Background="Transparent">
-      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <Grid x:Name="LibraryPanel" Grid.Row="1" Grid.ColumnSpan="2" Visibility="Collapsed" Padding="12,0,12,10" Background="Transparent">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <InfoBar x:Name="AlbumNotice" Grid.Row="3" Severity="Success" IsOpen="False" AutomationProperties.AutomationId="AlbumNotice"/>
       <Grid ColumnSpacing="8">
         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <ScrollViewer HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
@@ -92,7 +93,7 @@
           <ComboBoxItem Content="修改日期升序"/><ComboBoxItem Content="修改日期降序"/>
         </ComboBox>
       </Grid>
-      <Grid Grid.Row="1">
+      <Grid Grid.Row="1" Margin="0,8">
         <GridView x:Name="Tiles" Padding="0" IsItemClickEnabled="True" SelectionMode="None" AutomationProperties.AutomationId="AlbumItems" HorizontalContentAlignment="Stretch">
           <GridView.ItemContainerStyle><Style TargetType="GridViewItem">
             <Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0"/>

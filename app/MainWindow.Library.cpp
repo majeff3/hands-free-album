@@ -44,7 +44,7 @@ namespace winrt::HandsFreeAlbum::implementation
     {
         Shell().Loaded([this](auto&&,auto&&){ if (!m_catalog) InitializeLibrary(); });
         LibraryButton().Click([this](auto&&,auto&&){ ShowLibrary(true); });
-        ViewerButton().Click([this](auto&&,auto&&){ ShowLibrary(false); PrepareNextPhoto(); });
+        ViewerButton().Click([this](auto&&,auto&&){ if (!m_albumBusy) { ShowLibrary(false); PrepareNextPhoto(); } });
         AddButton().Click([this](auto&&,auto&&){ EditRoots(true); });
         RemoveButton().Click([this](auto&&,auto&&){ EditRoots(false); });
         RefreshButton().Click([this](auto&&,auto&&){ if (m_root) Scan(*m_root); });
@@ -77,6 +77,7 @@ namespace winrt::HandsFreeAlbum::implementation
         Tiles().SizeChanged([this](auto&&,auto&&){ QueueGridResize(); });
         TileLineMeasure().SizeChanged([this](auto&&,auto&&){ SizeTiles(); QueueGridResize(); });
         Tiles().ItemClick([this](auto&&,ItemClickEventArgs const& args){
+            if (m_albumBusy) return;
             auto item = args.ClickedItem().as<FrameworkElement>();
             auto index = unbox_value<uint32_t>(item.Tag());
             if (!m_root)
@@ -224,7 +225,7 @@ namespace winrt::HandsFreeAlbum::implementation
 
     bool MainWindow::MoveLibraryHistory(bool forward)
     {
-        if (!m_inLibrary || m_inSettings || m_closed || m_selecting || m_changingRoots || m_savingSort ||
+        if (!m_inLibrary || m_inSettings || m_closed || m_selecting || m_changingRoots || m_savingSort || m_albumBusy ||
             SortBox().IsDropDownOpen() || LocationFlyout().IsOpen()) return false;
         auto destination=m_history.move(forward,CurrentLocation());
         if (destination)
@@ -504,6 +505,7 @@ namespace winrt::HandsFreeAlbum::implementation
         tile.Children().Append(canvas);
         TextBlock title; title.Text(name); title.TextTrimming(TextTrimming::CharacterEllipsis); tile.Children().Append(title);
         ToolTipService::SetToolTip(tile,box_value(!m_root ? hstring(m_settings.roots[index].path.native()) : name));
+        if (kind==album::Kind::Album && m_root) AttachAlbumMenu(tile,index);
         Tiles().Items().Append(tile);
     }
 
@@ -616,7 +618,7 @@ namespace winrt::HandsFreeAlbum::implementation
     fire_and_forget MainWindow::EditRoots(bool add)
     {
         auto life=get_strong();
-        if (m_changingRoots || (!add && !m_root)) co_return;
+        if (m_changingRoots || m_albumBusy || (!add && !m_root)) co_return;
         m_changingRoots=true; AddButton().IsEnabled(false); RemoveButton().IsEnabled(false);
         UpdatePlayControls();
         apartment_context ui;

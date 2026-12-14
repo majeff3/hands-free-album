@@ -63,10 +63,11 @@ namespace winrt::HandsFreeAlbum::implementation
     fire_and_forget MainWindow::OpenSettings()
     {
         auto life=get_strong();
-        if (!m_catalogReady || m_settingsBusy || m_inSettings || m_changingRoots || m_selecting ||
+        if (!m_catalogReady || m_settingsBusy || m_inSettings || m_changingRoots || m_selecting || m_albumBusy ||
             m_savingSort || m_preparing || m_player.active()) co_return;
         EndPhotoGesture();
         m_inSettings=true;
+        AlbumNotice().IsOpen(false);
         m_libraryWheelDelta=0;
         Workspace().Visibility(Visibility::Collapsed);
         SettingsPanel().Visibility(Visibility::Visible);

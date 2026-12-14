@@ -69,6 +69,7 @@ namespace album
     };
     Playlist folderPlaylist(fs::path const& photo,Sort sort);
     bool samePath(fs::path const& a,fs::path const& b);
+    bool includesPath(fs::path const& base,fs::path const& child);
     enum class Kind { Group, Album, Image };
 
     struct Row
@@ -148,6 +149,8 @@ namespace album
         void setDuration(int milliseconds,std::stop_token superseded = {}) const;
         Id generation(std::string const& root) const;
         bool needsFormatScan(std::string const& root) const;
+        std::vector<Root> editAlbum(Root const& origin,fs::path const& path,std::string const& fileId,
+                                    bool restoring,std::stop_token stop,std::function<void()> const& move) const;
         void refreshFormats(Root const& root,std::stop_token stop={}) const;
         std::vector<fs::path> children(std::string const& root,fs::path const& folder,Sort sort,std::stop_token stop = {}) const;
         Id rebuild(Root const& root, std::stop_token stop = {},

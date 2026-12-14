@@ -44,9 +44,17 @@ namespace winrt::HandsFreeAlbum::implementation
                 }
                 return;
             }
-            if (m_closed || m_selecting || (m_inLibrary && m_changingRoots)) return;
+            if (m_closed || m_selecting || m_albumBusy || (m_inLibrary && m_changingRoots)) return;
             if (!m_player.active() && !m_preparing && (PlaybackFlyout().IsOpen() || LocationFlyout().IsOpen() || SortBox().IsDropDownOpen())) return;
             const auto key=args.Key();
+            if (m_inLibrary && (key==VirtualKey::Z || key==VirtualKey::Y) &&
+                (GetKeyState(VK_CONTROL)&0x8000) && !((GetKeyState(VK_SHIFT)|GetKeyState(VK_MENU))&0x8000))
+            {
+                args.Handled(true);
+                if (!args.KeyStatus().WasKeyDown)
+                    RunAlbumCommand(key==VirtualKey::Z ? AlbumCommand::Undo : AlbumCommand::Redo,{});
+                return;
+            }
             if (key==VirtualKey::Escape)
             {
                 if (m_inLibrary || (m_path.empty() && !m_loading && !m_openFromAlbum)) return;
@@ -248,6 +256,7 @@ namespace winrt::HandsFreeAlbum::implementation
         ErrorBar().IsOpen(false);
         FitButton().IsEnabled(false); PlusButton().IsEnabled(false); MinusButton().IsEnabled(false);
         UpdatePlayControls();
+        if (m_inLibrary) return;
         if (openingAlbum || !origin.rootId.empty())
         {
             if (!openingAlbum)

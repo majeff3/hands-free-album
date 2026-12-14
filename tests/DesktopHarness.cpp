@@ -2,6 +2,10 @@
 #include "pch.h"
 #include "DesktopEnvironment.h"
 #include "MainWindow.xaml.h"
+#include "Database.h"
+#include <winrt/Microsoft.UI.Xaml.Automation.Peers.h>
+#include <winrt/Microsoft.UI.Xaml.Automation.Provider.h>
+#include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <fstream>
 #include <functional>
 #include <iomanip>
@@ -17,6 +21,14 @@ using Clock=std::chrono::steady_clock;
 
 namespace
 {
+    template<class T> T findControl(DependencyObject const& node,std::wstring_view name={})
+    {
+        if (!node) return nullptr;
+        if (auto control=node.try_as<T>(); control && (name.empty() || control.Name()==name)) return control;
+        for (int i=0;i<VisualTreeHelper::GetChildrenCount(node);++i)
+            if (auto child=findControl<T>(VisualTreeHelper::GetChild(node,i),name)) return child;
+        return nullptr;
+    }
     void expect(bool ok,char const* message) { if(!ok) throw std::runtime_error(message); }
     IAsyncAction until(std::function<bool()> condition)
     {
@@ -66,6 +78,134 @@ namespace winrt::HandsFreeAlbum::implementation
         std::ofstream report(std::filesystem::path(output),std::ios::binary);
         try
         {
+            auto recycleImage=testVariable(L"HFA_UI_RECYCLE");
+            if (!recycleImage.empty())
+            {
+                namespace fs=std::filesystem;
+                apartment_context ui;
+                auto folder=fs::path(output).parent_path()/L"library";
+                auto book=folder/L"測試相冊";
+                co_await resume_background();
+                expect(fs::create_directory(folder) && fs::create_directory(book),"need a fresh test folder");
+                fs::copy_file(recycleImage,book/L"01.png");
+                std::ofstream(book/L"notes.txt",std::ios::binary)<<"test";
+                auto bytes=fs::file_size(book/L"01.png")+4;
+                auto original=album::identifyRoot(book).fileId;
+                auto root=m_catalog->add(folder);
+                m_catalog->rebuild(root);
+                auto settings=m_catalog->settings();
+                co_await ui;
+                m_settings=settings;
+                ShowLibrary(true);
+                Navigate(root,{});
+                co_await until([this]{return Tiles().IsEnabled() && Tiles().Items().Size()==1;});
+                ViewerButton().Focus(FocusState::Programmatic);
+                co_await drawn();
+                auto input=testInputWindow();
+                auto invoke=[](FrameworkElement control){
+                    auto peer=Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(control);
+                    peer.GetPattern(Automation::Peers::PatternInterface::Invoke).as<Automation::Provider::IInvokeProvider>().Invoke();
+                };
+                auto menuAction=[&](int index,bool confirm)->IAsyncAction {
+                    auto tile=Tiles().Items().GetAt(0).as<StackPanel>();
+                    auto menu=tile.ContextFlyout().as<MenuFlyout>();
+                    expect(menu.Items().Size()==2,"album menu missing");
+                    menu.ShowAt(tile);
+                    co_await drawn();
+                    invoke(menu.Items().GetAt(index).as<MenuFlyoutItem>());
+                    ContentDialog dialog{nullptr};
+                    co_await until([&]{
+                        for (auto const& popup:VisualTreeHelper::GetOpenPopupsForXamlRoot(Shell().XamlRoot()))
+                            if (auto found=findControl<ContentDialog>(popup.Child())) { dialog=found; break; }
+                        return bool(dialog);
+                    });
+                    co_await drawn();
+                    auto content=dialog.Content().as<StackPanel>().Children();
+                    expect(content.GetAt(1).as<TextBlock>().Text()==book.native(),"wrong album path");
+                    auto label=content.GetAt(2).as<TextBlock>().Text();
+                    expect(std::wstring_view(label).find(std::to_wstring(bytes)+L" B")!=std::wstring_view::npos,"wrong byte count");
+                    expect(dialog.DefaultButton()==ContentDialogButton::Close,"unsafe default");
+                    if (confirm) invoke(findControl<Button>(dialog,L"PrimaryButton"));
+                    else dialog.Hide();
+                    co_await until([&]{return !m_albumBusy && m_scans.empty() && Tiles().IsEnabled();});
+                    if (ErrorBar().IsOpen()) throw hresult_error(E_FAIL,ErrorBar().Message());
+                };
+                co_await menuAction(0,false);
+                report<<"PASS album menu and file sizes\n"<<std::flush;
+                co_await menuAction(1,false);
+                expect(fs::exists(book) && m_undoAlbums.empty(),"cancel changed files or history");
+                report<<"PASS cancelled delete\n"<<std::flush;
+                co_await menuAction(1,true);
+                expect(!fs::exists(book) && m_undoAlbums.size()==1 && m_page.entries.empty(),"recycle or refresh failed");
+                report<<"PASS recycle and refresh\n"<<std::flush;
+                auto chord=[&](UINT key)->IAsyncAction {
+                    co_await drawn();
+                    BYTE old[256]{},state[256]{};
+                    check_bool(GetKeyboardState(old));
+                    std::copy_n(old,256,state);
+                    state[VK_CONTROL]=state[VK_LCONTROL]=0x80;
+                    check_bool(SetKeyboardState(state));
+                    auto bits=LPARAM(1|(MapVirtualKeyW(key,MAPVK_VK_TO_VSC)<<16));
+                    SendMessageW(input,WM_KEYDOWN,key,bits);
+                    SendMessageW(input,WM_KEYUP,key,bits|0xc0000000u);
+                    check_bool(SetKeyboardState(old));
+                    co_await drawn();
+                    co_await until([&]{return !m_albumBusy && m_scans.empty() && Tiles().IsEnabled();});
+                };
+                expect(fs::create_directory(book),"collision setup");
+                co_await chord('Z');
+                expect(ErrorBar().IsOpen() && fs::is_empty(book) && m_undoAlbums.size()==1,"conflict not blocked");
+                fs::rename(book,folder/L"unrelated");
+                report<<"PASS Ctrl+Z refused an occupied path\n"<<std::flush;
+                co_await chord('Z');
+                if (ErrorBar().IsOpen()) throw hresult_error(E_FAIL,ErrorBar().Message());
+                expect(m_page.entries.size()==1 && album::identifyRoot(book).fileId==original &&
+                       fs::file_size(book/L"notes.txt")==4,"restore lost files");
+                report<<"PASS Ctrl+Z restored original folder and sidecar\n"<<std::flush;
+                co_await chord('Y');
+                expect(!fs::exists(book) && m_page.entries.empty(),"redo failed");
+                co_await chord('Z');
+                expect(fs::exists(book/L"01.png") && m_page.entries.size()==1,"second undo failed");
+                report<<"PASS Ctrl+Y and second Ctrl+Z\n"<<std::flush;
+                // Register the same physical directory through another Windows path spelling.
+                auto alias=m_catalog->add(fs::path(L"\\\\?\\"+book.native()));
+                expect(alias.fileId==original && alias.path!=book,"album alias setup failed");
+                co_await chord('Y');
+                bool protectedRoot=ErrorBar().IsOpen() && fs::exists(book) && m_redoAlbums.size()==1;
+                report<<(protectedRoot ? "PASS" : "FAIL")<<" registered album alias protected\n"<<std::flush;
+                m_catalog->remove(alias.id);
+                if (!fs::exists(book)) co_await chord('Z');
+
+                // Simulate a failed rebuild after the Shell has successfully recycled the folder.
+                auto data=folder.parent_path()/L"data";
+                expect(m_catalog->database().parent_path()==data,"requires a private database");
+                {
+                    album::sql::Connection db(m_catalog->database(),true);
+                    db.exec("CREATE TRIGGER fail_refresh BEFORE INSERT ON Generation BEGIN SELECT RAISE(ABORT,'test'); END");
+                }
+                co_await chord('Y');
+                {
+                    album::sql::Connection db(m_catalog->database(),true);
+                    db.exec("DROP TRIGGER fail_refresh");
+                }
+                expect(!fs::exists(book) && m_scanErrors.contains(root.id),"failed refresh was not exercised");
+                co_await resume_background();
+                album::Catalog reopened(data);
+                reopened.initialize();
+                bool pending=reopened.needsFormatScan(root.id);
+                if (pending) reopened.refreshFormats(root);
+                bool repaired=pending && reopened.page(root.id,{}).entries.empty() && !reopened.needsFormatScan(root.id);
+                co_await ui;
+                report<<(repaired ? "PASS" : "FAIL")<<" retry after interrupted index refresh\n"<<std::flush;
+                co_await chord('Z');
+                expect(fs::exists(book/L"01.png") && protectedRoot && repaired,"album edit safety regression");
+                fs::rename(book,folder/L"original");
+                expect(fs::create_directory(book),"replacement setup");
+                co_await chord('Y');
+                expect(ErrorBar().IsOpen() && fs::is_empty(book) && fs::exists(folder/L"original/01.png"),"redo removed a replacement");
+                report<<"PASS Ctrl+Y refused a replacement\n";
+                report.close(); Close(); co_return;
+            }
             auto cases=testVariable(L"HFA_UI_CASES");
             if (!cases.empty()) {
                 co_await VerifyDesktopPlayback(cases,std::filesystem::path(output).parent_path());
